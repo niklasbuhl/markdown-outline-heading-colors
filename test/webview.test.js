@@ -31,6 +31,7 @@ function load() {
   const dom = new JSDOM(html, { runScripts: 'outside-only' });
   const { window } = dom;
   const sent = [];
+  const intents = () => sent.filter((m) => m.type !== 'rendered'); // what the user's actions sent
   window.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(structuredClone(m)) });
   window.Element.prototype.scrollIntoView = function () {};
   window.eval(MAIN);
@@ -39,7 +40,8 @@ function load() {
     window,
     doc,
     sent,
-    last: () => sent[sent.length - 1],
+    intents,
+    last: () => intents()[intents().length - 1],
     post: (data) => window.dispatchEvent(new window.MessageEvent('message', { data })),
     data: (extra = {}) => api.post({ type: 'data', docKey: 'k', nodes: NODES, collapsed: [], level: null, cursorId: undefined, style: STYLE, scroll: false, ...extra }),
     row: (text) => doc.getElementById(`row-${idOf(text)}`),
@@ -50,11 +52,14 @@ function load() {
   return api;
 }
 
-test('asks for data, then renders all headings', () => {
+test('asks for data, then renders all headings and reports the row count', () => {
   const v = load();
   assert.deepStrictEqual(v.sent, [{ type: 'ready' }]);
   v.data();
   assert.strictEqual(v.rows(), 6);
+  assert.deepStrictEqual(v.sent[v.sent.length - 1], { type: 'rendered', rows: 6 });
+  v.data({ nodes: [] });
+  assert.deepStrictEqual(v.sent[v.sent.length - 1], { type: 'rendered', rows: 0 });
 });
 
 test('click jumps, second click folds, by id', () => {
@@ -71,7 +76,7 @@ test('second click on a heading with nothing to fold jumps again', () => {
   v.data();
   v.click(v.row('Toiletries').querySelector('.label'));
   v.click(v.row('Toiletries').querySelector('.label'));
-  assert.deepStrictEqual(v.sent.slice(1).map((m) => m.type), ['reveal', 'reveal']);
+  assert.deepStrictEqual(v.intents().slice(1).map((m) => m.type), ['reveal', 'reveal']);
 });
 
 test('cursor moving to another heading resets the second-click state', () => {
@@ -116,10 +121,26 @@ test('fold bar sends foldTo and reflects the level with aria-pressed', () => {
   v.click(v.doc.querySelector('#levelbar button[data-level="2"]'));
   assert.deepStrictEqual(v.last(), { type: 'foldTo', level: 2 });
   v.data({ level: 2 });
-  const pressed = [...v.doc.querySelectorAll('#levelbar button')].map((b) => b.getAttribute('aria-pressed'));
+  const pressed = [...v.doc.querySelectorAll('#levelbar button[data-level]')].map((b) => b.getAttribute('aria-pressed'));
   assert.deepStrictEqual(pressed, ['false', 'true', 'false', 'false']);
   v.data({ level: null });
   assert.strictEqual(v.doc.querySelectorAll('#levelbar button.on').length, 0);
+});
+
+test('preview button sends togglePreview and names what it switches to', () => {
+  const v = load();
+  v.data();
+  const btn = v.doc.getElementById('preview');
+  assert.strictEqual(btn.textContent, 'Preview');
+  v.click(btn);
+  assert.deepStrictEqual(v.last(), { type: 'togglePreview' });
+  v.post({ type: 'mode', preview: true });
+  assert.strictEqual(btn.textContent, 'Code');
+  assert.strictEqual(btn.title, 'Show code');
+  v.data({ preview: false });
+  assert.strictEqual(btn.textContent, 'Preview');
+  v.data({ level: 1 });
+  assert.ok(!btn.classList.contains('on'), 'not a fold level');
 });
 
 test('keyboard: arrows move focus, Left folds, Enter jumps, Space folds', () => {

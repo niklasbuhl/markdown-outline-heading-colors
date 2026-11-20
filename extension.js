@@ -6,16 +6,26 @@
 // as CSS variables, so workbench.colorCustomizations still works.
 //
 // The extension owns all state (headings, collapsed set, fold level, cursor
-// heading). The webview renders it and sends intents by heading id:
-//   ready | reveal {id} | toggle {id, open?} | foldTo {level}
+// heading, preview mode). The webview renders it and sends intents:
+//   ready | reveal {id} | toggle {id, open?} | foldTo {level} | togglePreview
+// and reports rendered {rows} after each render (read by the e2e tests).
+//
+// Preview: when the file is shown in VS Code's Markdown preview (and not as
+// text), reveal scrolls the preview instead of switching to the editor.
 
 const vscode = require('vscode');
+const { slugsByLine } = require('./slug');
 
 const NS = 'markdownOutlineHeadingColors';
 const VIEW_ID = `${NS}.headings`;
 const STATE_KEY = 'collapsedByDoc';
 const MAX_DOCS = 100;
 const DEBOUNCE_MS = 250;
+// VS Code's Markdown preview comes in two kinds. A panel (markdown.showPreview) has a
+// webview input with no uri, labelled "Preview x.md". An editor (Reopen Editor With >
+// Markdown Preview) has a custom input with the file's uri, labelled "x.md".
+const PREVIEW_PANEL = /markdown\.preview$/;
+const PREVIEW_EDITOR = 'vscode.markdown.preview.editor';
 
 // ---------- parsing ----------
 
@@ -91,7 +101,7 @@ function parseHeadings(text) {
     const s = paraStart >= 0 ? SETEXT.exec(line) : null;
     if (s) {
       const textLines = lines.slice(paraStart, i).map((l) => l.trim());
-      out.push({ level: s[1][0] === '=' ? 1 : 2, text: textLines.join(' '), line: paraStart });
+      out.push({ level: s[1][0] === '=' ? 1 : 2, text: textLines.join(' '), line: paraStart, lines: textLines.length });
       paraStart = -1;
       continue;
     }
@@ -208,6 +218,27 @@ function foldPlan(flat, level) {
   return { fold, unfold, collapsed };
 }
 
+const basename = (uri) => uri.path.slice(uri.path.lastIndexOf('/') + 1);
+
+/**
+ * The Markdown preview a tab shows: { kind: 'editor', uri } or { kind: 'panel', name, locked },
+ * else undefined.
+ */
+function previewOf(tab) {
+  const input = tab && tab.input;
+  if (!input || typeof input.viewType !== 'string') return undefined;
+  if (input.viewType === PREVIEW_EDITOR && input.uri) return { kind: 'editor', uri: input.uri };
+  // "Preview x.md", "[Preview] x.md" when locked, or a translation of the first word.
+  if (PREVIEW_PANEL.test(input.viewType)) {
+    return { kind: 'panel', name: tab.label.replace(/^(\[[^\]]*\]|\S+)\s+/, ''), locked: tab.label.startsWith('[') };
+  }
+  return undefined;
+}
+
+/** A plain text tab (no custom editor) for the document with this uri string. */
+const isTextTab = (tab, key) => !!(tab && tab.input && tab.input.uri && tab.input.viewType === undefined
+  && tab.input.uri.toString() === key);
+
 function nonce() {
   let s = '';
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -231,6 +262,11 @@ class HeadingsView {
     this.collapsed = new Set();
     this.level = null; // fold-bar level last applied, null after a manual fold
     this.debounce = undefined;
+    this.slugs = new Map(); // heading line -> preview element id
+    this.previewing = false; // last preview mode sent to the view
+    this.flashing = 0; // reveals passing through the source; the mode is held meanwhile
+    this.lastFlash = undefined; // { line, top } of the last pass through the source (e2e tests)
+    this.rendered = undefined; // rows the webview last rendered (e2e tests)
     this.store = { ...context.workspaceState.get(STATE_KEY, {}) }; // docKey -> { collapsed, level }
   }
 
@@ -274,6 +310,7 @@ class HeadingsView {
 <body>
 <div id="levelbar" role="toolbar" aria-label="Fold to level" hidden>
 ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to ###')}${btn(0, 'All', 'Expand all')}
+<button type="button" id="preview" data-action="preview" title="Show preview">Preview</button>
 </div>
 <div id="tree" role="tree" tabindex="0" aria-label="Headings"></div>
 <p id="empty" hidden></p>
@@ -289,9 +326,15 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
         break;
       case 'reveal': {
         const node = this.node(msg.id);
-        if (node) this.revealLine(node.line);
+        if (node) this.reveal(node).catch((err) => console.error(`[${NS}] reveal:`, err));
         break;
       }
+      case 'rendered':
+        this.rendered = Number(msg.rows);
+        break;
+      case 'togglePreview':
+        this.togglePreview().catch((err) => console.error(`[${NS}] togglePreview:`, err));
+        break;
       case 'toggle':
         this.toggle(msg.id, msg.open, true);
         break;
@@ -317,11 +360,18 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     };
   }
 
+  /** Post to the webview. A view being disposed rejects; nothing is lost, it re-renders on ready. */
+  send(msg) {
+    if (!this.view) return;
+    Promise.resolve(this.view.webview.postMessage(msg)).catch(() => {});
+  }
+
   /** Send the full state. `scroll` asks the view to bring the cursor heading into view. */
   post(scroll = false) {
     if (!this.view) return;
     const cfg = this.config();
-    this.view.webview.postMessage({
+    if (!this.flashing) this.previewing = this.isPreviewing();
+    this.send({
       type: 'data',
       docKey: this.docKey,
       nodes: serialize(this.roots, { hideTags: cfg.get('hideTags', true), showHashes: cfg.get('showHashes', false) }),
@@ -329,6 +379,7 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
       level: this.level,
       cursorId: this.cursorId,
       style: this.style(),
+      preview: this.previewing,
       scroll,
     });
   }
@@ -374,7 +425,14 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     clearTimeout(this.debounce);
     this.debounce = undefined;
     const doc = this.document;
-    this.roots = doc ? buildTree(parseHeadings(doc.getText()), this.config().get('maxLevel', 6)) : [];
+    const text = doc ? doc.getText() : '';
+    const parsed = doc ? parseHeadings(text) : [];
+    this.roots = buildTree(parsed, this.config().get('maxLevel', 6));
+    try {
+      this.slugs = slugsByLine(parsed, text); // all levels: the preview numbers duplicates across them
+    } catch (err) {
+      this.slugs = new Map(); // no slugs only costs the fragment route; never the outline
+    }
     this.flat = flatten(this.roots);
     this.byId = new Map(this.flat.map((n) => [n.id, n]));
     this.version = doc ? doc.version : -1;
@@ -423,7 +481,7 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
       this.save();
       this.post(true);
     } else if (this.view) {
-      this.view.webview.postMessage({ type: 'cursor', id });
+      this.send({ type: 'cursor', id });
     }
   }
 
@@ -490,6 +548,192 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     editor.selection = new vscode.Selection(pos, pos);
     editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.AtTop);
   }
+
+  // ----- preview -----
+
+  /** Does this tab preview the current document? */
+  isPreviewOfDoc(tab) {
+    const p = previewOf(tab);
+    if (!p || !this.document) return false;
+    return p.kind === 'editor' ? p.uri.toString() === this.docKey : this.panelDocument(p.name) === this.document;
+  }
+
+  /** The visible tab showing this document in a Markdown preview, active group first. */
+  previewTab() {
+    const groups = vscode.window.tabGroups;
+    if (!this.document || !groups) return undefined;
+    const all = [groups.activeTabGroup, ...groups.all.filter((g) => g !== groups.activeTabGroup)];
+    for (const group of all) {
+      const tab = group && group.activeTab;
+      if (this.isPreviewOfDoc(tab)) return tab;
+    }
+    return undefined;
+  }
+
+  /**
+   * The document a preview panel labelled with file `name` shows. A panel has no uri, so this is
+   * the one open Markdown document (the preview keeps its file open) with that name, or
+   * undefined when several share it (two README.md): better no preview handling than the wrong file.
+   */
+  panelDocument(name) {
+    // A fragment click leaves a second document open for the same file (x.md#tech): not another file.
+    const hits = vscode.workspace.textDocuments.filter((d) => d.languageId === 'markdown' && !d.uri.fragment
+      && basename(d.uri) === name);
+    if (this.document && basename(this.document.uri) === name && !hits.includes(this.document)) hits.push(this.document);
+    return hits.length === 1 ? hits[0] : undefined;
+  }
+
+  /** The Markdown document a preview tab shows, if it can be told. */
+  async documentFor(tab) {
+    const p = previewOf(tab);
+    if (!p) return undefined;
+    if (p.kind === 'panel') return this.panelDocument(p.name);
+    const key = p.uri.toString();
+    return vscode.workspace.textDocuments.find((d) => d.uri.toString() === key)
+      || vscode.workspace.openTextDocument(p.uri);
+  }
+
+  /** Shown as a preview and not as text. A side-by-side preview follows the editor, so it doesn't count. */
+  isPreviewing() {
+    const doc = this.document;
+    return !!this.previewTab() && !vscode.window.visibleTextEditors.some((e) => e.document === doc);
+  }
+
+  /** Post the preview mode if it changed. */
+  syncPreview() {
+    if (this.flashing) return;
+    const on = this.isPreviewing();
+    if (on === this.previewing || !this.view) return;
+    this.previewing = on;
+    this.send({ type: 'mode', preview: on });
+  }
+
+  /** Highlight a heading the preview was moved to; no editor selection moves to do it. */
+  setCursor(id) {
+    if (id === this.cursorId) return;
+    this.cursorId = id;
+    this.send({ type: 'cursor', id });
+  }
+
+  /** Go to a heading: in the preview when the file is shown as one, else in the editor. */
+  async reveal(node) {
+    const tab = this.isPreviewing() ? this.previewTab() : undefined;
+    if (!tab) return this.revealLine(node.line);
+    const doc = this.document;
+    const p = previewOf(tab);
+    const column = tab.group.viewColumn;
+    const slug = this.slugs.get(node.line);
+    // An unlocked panel: markdown.showPreview reuses the one in the active text editor's column
+    // (1 without one) and scrolls to the element whose id is encodeURIComponent(fragment), so
+    // ASCII slugs only. A locked panel would get an unlocked twin.
+    const active = vscode.window.activeTextEditor;
+    if (p.kind === 'panel' && !p.locked && slug && encodeURIComponent(slug) === slug
+      && column === ((active && active.viewColumn) || 1)) {
+      this.setCursor(node.id);
+      await vscode.commands.executeCommand('markdown.showPreview', doc.uri.with({ fragment: slug }));
+      return;
+    }
+    // Otherwise put the heading at the top of the source in the preview's group, then bring the
+    // preview back. Every preview follows the source's top line as it scrolls.
+    this.flashing++; // the button stays on Code through the round trip
+    try {
+      const key = this.docKey;
+      const hadText = tab.group.tabs.some((t) => isTextTab(t, key));
+      const editor = await vscode.window.showTextDocument(doc, { viewColumn: column });
+      const top = await scrollToTop(editor, node.line);
+      this.lastFlash = { line: node.line, top };
+      await this.showPreviewTab(p, column, tab.label);
+      if (!hadText && !doc.isDirty) {
+        // The source tab was only opened for the flash: close it again.
+        const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
+        const extra = group && group.tabs.find((t) => isTextTab(t, key));
+        if (extra) await vscode.window.tabGroups.close(extra, true);
+      }
+    } finally {
+      this.flashing--;
+      this.syncPreview();
+    }
+  }
+
+  /** Bring back the preview `p` (labelled `label`) in `column`, scrolled to the active editor's top line. */
+  async showPreviewTab(p, column, label) {
+    const doc = this.document;
+    if (p.kind === 'editor') {
+      await vscode.commands.executeCommand('vscode.openWith', doc.uri, PREVIEW_EDITOR, column);
+    } else if (!p.locked) {
+      await vscode.commands.executeCommand('markdown.showPreview', doc.uri);
+    } else {
+      // showPreview never reuses a locked panel; activate its tab in the (active) group instead.
+      const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
+      const index = group ? group.tabs.findIndex((t) => t.label === label && previewOf(t)) : -1;
+      if (index >= 0) await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', index);
+    }
+  }
+
+  /** Swap the document between code and preview in the same group. */
+  async togglePreview() {
+    const doc = this.document;
+    if (!doc) return;
+    const tab = this.isPreviewing() ? this.previewTab() : undefined;
+    if (tab) {
+      await vscode.window.showTextDocument(doc, { viewColumn: tab.group.viewColumn });
+      return;
+    }
+    const editor = await this.showEditor(false); // a preview opens in the editor's group, at its top line
+    // Return to a preview the group already has, rather than open another kind beside it.
+    const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === editor.viewColumn);
+    const existing = group && group.tabs.find((t) => this.isPreviewOfDoc(t));
+    if (existing) await this.showPreviewTab(previewOf(existing), editor.viewColumn, existing.label);
+    else await vscode.commands.executeCommand('markdown.showPreview', doc.uri);
+  }
+}
+
+/**
+ * Scroll `editor` so `line` is its top visible line, which is what a preview follows. With sticky
+ * scroll on, a reveal at top stops editor.stickyScroll.maxLineCount lines short (room for the
+ * sticky headings), so the reveal aims that many lines lower. Visible ranges reach the extension
+ * host after the fact, hence the wait.
+ */
+async function scrollToTop(editor, line) {
+  const cfg = vscode.workspace.getConfiguration('editor', editor.document.uri);
+  const short = cfg.get('stickyScroll.enabled') ? Math.max(0, Number(cfg.get('stickyScroll.maxLineCount')) || 0) : 0;
+  const ok = (top) => top >= line - short && top <= line;
+  const pos = new vscode.Position(line, 0);
+  const aim = new vscode.Position(Math.min(line + short, editor.document.lineCount - 1), 0);
+  editor.selection = new vscode.Selection(pos, pos);
+  // A freshly opened tab may restore its old scroll position after the first reveal: try twice.
+  let top;
+  for (let i = 0; i < 2 && !(top !== undefined && ok(top)); i++) {
+    const settled = topLine(editor, ok);
+    editor.revealRange(new vscode.Range(aim, aim), vscode.TextEditorRevealType.AtTop);
+    top = await settled;
+  }
+  return top;
+}
+
+/**
+ * Resolve with the editor's top visible line once `ok(top)` holds, or after `ms` with whatever
+ * it is then (near the end of the file it can't scroll that far).
+ */
+function topLine(editor, ok, ms = 300) {
+  const first = (ranges) => (ranges && ranges.length ? ranges[0].start.line : undefined);
+  const now = first(editor.visibleRanges);
+  if (now !== undefined && ok(now)) return Promise.resolve(now); // already there: no event will come
+  // Match by document and column: a freshly opened editor may report under another object.
+  const same = (ed) => ed === editor || (ed.document === editor.document && ed.viewColumn === editor.viewColumn);
+  return new Promise((resolve) => {
+    let timer;
+    const sub = vscode.window.onDidChangeTextEditorVisibleRanges((e) => {
+      const top = first(e.visibleRanges);
+      if (same(e.textEditor) && top !== undefined && ok(top)) done(top);
+    });
+    function done(top) {
+      clearTimeout(timer);
+      sub.dispose();
+      resolve(top);
+    }
+    timer = setTimeout(() => done(first(editor.visibleRanges)), ms);
+  });
 }
 
 // ---------- follow cursor ----------
@@ -525,6 +769,19 @@ function activate(context) {
     }
   };
 
+  // A preview tab became active: it has no text editor, so follow it here.
+  const onTabs = async () => {
+    try {
+      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+      const doc = await view.documentFor(tab);
+      if (vscode.window.tabGroups.activeTabGroup.activeTab !== tab) return; // switched while loading
+      if (doc && doc !== view.document) view.setDocument(doc);
+      else view.syncPreview();
+    } catch (err) {
+      view.syncPreview(); // e.g. a preview of a file deleted on disk
+    }
+  };
+
   const command = (name, fn) => vscode.commands.registerCommand(`${NS}.${name}`, fn);
 
   context.subscriptions.push(
@@ -542,6 +799,10 @@ function activate(context) {
 
     vscode.window.onDidChangeTextEditorSelection((e) => view.onCursor(e.textEditor)),
 
+    vscode.window.tabGroups.onDidChangeTabs(onTabs),
+    vscode.window.tabGroups.onDidChangeTabGroups(onTabs),
+    vscode.window.onDidChangeVisibleTextEditors(() => view.syncPreview()),
+
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(NS)) return;
       syncFollowContext();
@@ -556,6 +817,7 @@ function activate(context) {
     command('foldTo3', () => view.foldTo(3)),
     command('followCursorOn', () => setFollowCursor(true)),
     command('followCursorOff', () => setFollowCursor(false)),
+    command('togglePreview', () => view.togglePreview()),
     command('toggleFollowCursor', () => setFollowCursor(!vscode.workspace.getConfiguration(NS).get('followCursor', true))),
 
     { dispose: () => clearTimeout(view.debounce) }
@@ -564,6 +826,7 @@ function activate(context) {
   syncFollowContext();
   const editor = vscode.window.activeTextEditor;
   if (editor && isMarkdown(editor.document)) view.setDocument(editor.document);
+  else onTabs();
   return { view };
 }
 
@@ -579,6 +842,7 @@ module.exports = {
   serialize,
   headingAt,
   foldPlan,
+  previewOf,
   HeadingsView,
   setFollowCursor,
 };

@@ -1,13 +1,16 @@
 // Renders the Headings tree. The extension owns all state and sends it as
 // { type: 'data' } (full state) or { type: 'cursor', id } (cursor moved to
-// another heading). The view sends intents back by heading id:
-//   ready | reveal {id} | toggle {id, open?} | foldTo {level}
+// another heading) and { type: 'mode', preview } (code/preview switched). The
+// view sends intents back:
+//   ready | reveal {id} | toggle {id, open?} | foldTo {level} | togglePreview
+// and reports rendered {rows} after each render.
 (function () {
   const vscode = acquireVsCodeApi();
   const treeEl = document.getElementById('tree');
   const emptyEl = document.getElementById('empty');
   const levelsEl = document.getElementById('levels');
   const levelBarEl = document.getElementById('levelbar');
+  const previewEl = document.getElementById('preview');
 
   let docKey = null;
   let nodes = [];
@@ -72,6 +75,7 @@
       emptyEl.textContent = docKey ? 'No headings in this file.' : 'Open a Markdown file to see its headings.';
       emptyEl.hidden = false;
       treeEl.removeAttribute('aria-activedescendant');
+      send({ type: 'rendered', rows: 0 });
       return;
     }
     emptyEl.hidden = true;
@@ -110,14 +114,21 @@
     const focused = rowOf(focusId);
     if (focused) treeEl.setAttribute('aria-activedescendant', focused.id);
     else treeEl.removeAttribute('aria-activedescendant');
+    send({ type: 'rendered', rows: treeEl.childElementCount });
   }
 
   function renderLevelBar() {
-    for (const b of levelBarEl.querySelectorAll('button')) {
+    for (const b of levelBarEl.querySelectorAll('button[data-level]')) {
       const on = level !== null && Number(b.dataset.level) === level;
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', String(on));
     }
+  }
+
+  /** The toggle names what it switches to. */
+  function setPreview(on) {
+    previewEl.textContent = on ? 'Code' : 'Preview';
+    previewEl.title = on ? 'Show code' : 'Show preview';
   }
 
   /** Move the cursor highlight without rebuilding rows. */
@@ -164,7 +175,9 @@
 
   levelBarEl.addEventListener('click', (ev) => {
     const b = ev.target.closest('button');
-    if (b) send({ type: 'foldTo', level: Number(b.dataset.level) });
+    if (!b) return;
+    if (b.dataset.action === 'preview') send({ type: 'togglePreview' });
+    else send({ type: 'foldTo', level: Number(b.dataset.level) });
   });
 
   treeEl.addEventListener('click', (ev) => {
@@ -243,6 +256,7 @@
         if (!byId.has(lastClickedId)) lastClickedId = undefined;
         render();
         renderLevelBar();
+        setPreview(!!msg.preview);
         if (msg.scroll && follow) scrollTo(cursorId);
         break;
       }
@@ -250,6 +264,9 @@
         // Cursor moved to another heading: the next click on the old one navigates again.
         if (msg.id !== lastClickedId) lastClickedId = undefined;
         setCursor(msg.id);
+        break;
+      case 'mode':
+        setPreview(!!msg.preview);
         break;
     }
   });

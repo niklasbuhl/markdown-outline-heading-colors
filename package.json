@@ -69,6 +69,11 @@
         "category": "Markdown Headings"
       },
       {
+        "command": "markdownOutlineHeadingColors.togglePreview",
+        "title": "Toggle Preview",
+        "category": "Markdown Headings"
+      },
+      {
         "command": "markdownOutlineHeadingColors.foldTo1",
         "title": "Fold to #",
         "category": "Markdown Headings"
@@ -145,6 +150,10 @@
         },
         {
           "command": "markdownOutlineHeadingColors.foldTo3",
+          "when": "markdownOutlineHeadingColors.hasDocument"
+        },
+        {
+          "command": "markdownOutlineHeadingColors.togglePreview",
           "when": "markdownOutlineHeadingColors.hasDocument"
         },
         {
@@ -312,9 +321,12 @@
   },
   "scripts": {
     "package": "npx --yes @vscode/vsce package --allow-missing-repository",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:e2e": "node test/e2e/run.js"
   },
   "devDependencies": {
-    "jsdom": "^26.1.0"
+    "@vscode/test-electron": "^3.1.0",
+    "jsdom": "^26.1.0",
+    "mocha": "^10.8.2"
   }
 }

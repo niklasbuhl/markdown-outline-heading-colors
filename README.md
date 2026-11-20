@@ -10,6 +10,8 @@ VS Code gives extensions no way to restyle the built-in Outline, and native tree
 - Click a heading to jump to it. Click it again (or its chevron) to fold it, in the view and the editor.
 - Follows the cursor and expands the view to show it. The title-bar button shows whether it's on (target) or off (circle).
 - Fold bar `# ## ### All`: fold to a heading level, in the view and the editor. Expand all / collapse all in the title bar, Fold to ## / ### in its `...` menu. Collapsed sections are remembered per file.
+- `Preview` / `Code` at the end of the fold bar swaps the file between the editor and the Markdown preview, in the same editor group.
+- While the file shows as a preview, clicking a heading scrolls the preview to it and stays in preview. Headings with non-ASCII slugs (æ ø å, emoji), or a preview outside the first editor group, switch to code for a moment to land: VS Code's preview only finds ASCII heading ids by fragment.
 - Keyboard: arrows, Home/End, Left/Right to collapse/expand, Enter to jump, Space to fold.
 - Hides Foam `#tags` (not numbers like `#123`). Reads `#` headings and underlined (`===` / `---`) headings. Skips front matter and fenced code blocks.
 - Headings with nothing under them have no chevron and don't fold: VS Code has no fold range for them, and folding their line would fold the parent section instead.
@@ -18,6 +20,7 @@ VS Code gives extensions no way to restyle the built-in Outline, and native tree
 
 - Folds you make directly in the editor (gutter chevrons, `Cmd+K Cmd+0`) don't show in the view. VS Code gives extensions no event or API for folding state.
 - Font size and weight need the webview; the built-in Outline can't be restyled.
+- Fold actions while previewing fold the editor, so they switch back to code.
 
 ## Settings
 
@@ -61,8 +64,9 @@ No `code`/`codium` on PATH: Command Palette → "Extensions: Install from VSIX..
 
 ## Develop
 
-Open this folder, press F5. The dev host opens `~/dev/notes`. Tests: `npm install` once, then `npm test` (parser, extension logic against a mocked VS Code API, and the webview in jsdom).
+Open this folder, press F5. The dev host opens `~/dev/notes`. Tests: `npm install` once, then `npm test` (parser, extension logic against a mocked VS Code API, and the webview in jsdom). `npm run test:e2e` runs `test/e2e/` in real VS Code: the minimum version from `package.json` and the latest stable, each with sticky scroll on and off, downloaded into `.vscode-test/`. Narrow it with `E2E_VERSIONS=stable E2E_STICKY=on`.
 
-- `extension.js`: parses headings, owns all state (collapsed headings per file, fold level, cursor heading), runs the editor's fold commands. The webview sends intents by heading id (`reveal`, `toggle`, `foldTo`), and the extension re-parses first if the file changed, so lines are never stale.
+- `extension.js`: parses headings, owns all state (collapsed headings per file, fold level, cursor heading), runs the editor's fold commands. The webview sends intents (`reveal`, `toggle`, `foldTo`, `togglePreview`), and the extension re-parses first if the file changed, so lines are never stale.
+- `slug.js`: heading slugs as the Markdown preview makes them (its heading ids), so a click can scroll the preview by fragment.
 - `media/main.js`, `media/main.css`: render the tree and report clicks and keys. Theme colors arrive as CSS variables (`--vscode-markdownOutlineHeadingColors-h1`).
 - `test/`: `parse.test.js`, `view.test.js`, `webview.test.js`; `helpers/vscode-mock.js` stands in for the `vscode` module.

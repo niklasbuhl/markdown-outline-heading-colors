@@ -6,6 +6,7 @@ function createVscode() {
   const calls = []; // executeCommand / showTextDocument / update calls, in order
   const config = {};
   const inspect = {};
+  const rangeListeners = new Set();
   const vs = {
     calls,
     config,
@@ -17,6 +18,8 @@ function createVscode() {
     TextEditorRevealType: { AtTop: 3 },
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     workspace: {
+      textDocuments: [],
+      async openTextDocument(uri) { return this.textDocuments.find((d) => d.uri.toString() === uri.toString()); },
       getConfiguration: () => ({
         get: (key, def) => (key in config ? config[key] : def),
         inspect: (key) => inspect[key],
@@ -29,6 +32,17 @@ function createVscode() {
     window: {
       activeTextEditor: undefined,
       visibleTextEditors: [],
+      // Set by tests with makeTabGroups: { activeTabGroup, all: [{ viewColumn, activeTab, tabs }] }
+      tabGroups: makeTabGroups([], calls),
+      onDidChangeTextEditorVisibleRanges(fn) {
+        rangeListeners.add(fn);
+        return { dispose: () => rangeListeners.delete(fn) };
+      },
+      /** Fire a visible-ranges change: the editor now shows `line` at the top. */
+      scrollEditor(editor, line) {
+        editor.visibleRanges = [{ start: { line } }];
+        for (const fn of [...rangeListeners]) fn({ textEditor: editor, visibleRanges: editor.visibleRanges });
+      },
       async showTextDocument(doc, opts = {}) {
         calls.push(['show', opts.viewColumn, !!opts.preserveFocus]);
         let ed = this.visibleTextEditors.find((e) => e.document === doc && (opts.viewColumn === undefined || e.viewColumn === opts.viewColumn));
@@ -37,6 +51,13 @@ function createVscode() {
           this.visibleTextEditors.push(ed);
         }
         if (!opts.preserveFocus || !this.activeTextEditor) this.activeTextEditor = ed;
+        // The group showing it gets a text tab (if it has none) and makes it active.
+        const group = this.tabGroups.all.find((g) => g.viewColumn === ed.viewColumn);
+        if (group) {
+          let tab = group.tabs.find((t) => t.input && t.input.uri === doc.uri && t.input.viewType === undefined);
+          if (!tab) group.tabs.push(tab = { label: 'text', input: { uri: doc.uri }, group });
+          if (!opts.preserveFocus) group.activeTab = tab;
+        }
         return ed;
       },
     },
@@ -49,13 +70,39 @@ function createVscode() {
   return vs;
 }
 
+/** Tab groups for the mock: `close` records ['closeTab', label] and removes the tab. */
+function makeTabGroups(all, calls) {
+  return {
+    all,
+    activeTabGroup: all[0],
+    async close(tab) {
+      calls.push(['closeTab', tab.label]);
+      const group = all.find((g) => g.tabs.includes(tab));
+      if (group) group.tabs.splice(group.tabs.indexOf(tab), 1);
+      return true;
+    },
+  };
+}
+
+function makeUri(uri) {
+  const [base, fragment = ''] = uri.split('#');
+  return {
+    path: base.replace(/^file:\/\//, ''),
+    fragment,
+    toString: () => uri,
+    with: (change) => makeUri(`${base}${change.fragment ? `#${change.fragment}` : ''}`),
+  };
+}
+
 function makeDoc(text, uri = 'file:///notes/Shop.md') {
   return {
-    uri: { toString: () => uri },
+    uri: makeUri(uri),
     languageId: 'markdown',
     version: 1,
+    isDirty: false,
     text,
     getText() { return this.text; },
+    get lineCount() { return this.text.split('\n').length; },
     edit(text) { this.text = text; this.version++; },
   };
 }
@@ -65,7 +112,9 @@ function makeEditor(document, viewColumn, line = 0) {
     document,
     viewColumn,
     selection: { active: { line } },
-    revealRange() {},
+    visibleRanges: [{ start: { line: 0 } }],
+    revealed: [], // start lines passed to revealRange
+    revealRange(range) { this.revealed.push(range.start.line); },
   };
 }
 
@@ -88,4 +137,4 @@ function install(vs) {
   };
 }
 
-module.exports = { createVscode, makeDoc, makeEditor, makeContext, install };
+module.exports = { createVscode, makeTabGroups, makeUri, makeDoc, makeEditor, makeContext, install };

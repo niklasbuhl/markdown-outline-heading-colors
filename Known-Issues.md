@@ -1,0 +1,8 @@
+# Known Issues
+
+- **Preview can't find non-ASCII heading ids**: VS Code's Markdown preview runs `encodeURIComponent` on the fragment before comparing it to the raw heading id. A heading with æ ø å or emoji never matches (`Æbler` has id `æbler`, the lookup searches for `%C3%A6bler`). This is a VS Code bug. The extension works around it in `HeadingsView.reveal`: it puts the heading at the top of the code view for a moment, then shows the preview again, which opens at that line.
+- **`markdown.showPreview` only reuses a preview in the active text editor's column** (column 1 when no text editor is active). If the preview sits in another group, the same code-flash workaround is used.
+- **Reveal at top with sticky scroll on stops short**: the top visible line ends up `editor.stickyScroll.maxLineCount` lines above the target (5 by default). `scrollToTop` aims that many lines lower. A freshly reopened text tab can also restore its old scroll position after the reveal, so the reveal is tried twice.
+- **`markdown.showPreview` never reuses a locked preview** (`[Preview] x.md`): it opens an unlocked one beside it. The locked tab is brought back with `workbench.action.openEditorAtIndex`.
+- **The code flash is slower for a "Reopen Editor With" preview**: 0.5 to 1 s, because `vscode.openWith` has to re-show the custom editor. A panel preview takes about 40 ms.
+- **VS Code 1.74's preview logs `Unknown webview handle` rejections** after a code flash with a "Reopen Editor With" preview: it posts to the preview editor's webview after it was hidden. The rejection comes from VS Code, not this extension, and does nothing visible. The e2e suite ignores that message.
