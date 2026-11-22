@@ -22,8 +22,17 @@
     "onLanguage:markdown"
   ],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "markdownOutlineHeadingColors",
+          "title": "Headings",
+          "icon": "media/headings.svg"
+        }
+      ]
+    },
     "views": {
-      "explorer": [
+      "markdownOutlineHeadingColors": [
         {
           "id": "markdownOutlineHeadingColors.headings",
           "name": "Headings",

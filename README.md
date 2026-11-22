@@ -2,7 +2,7 @@
 
 A **Headings** view for the active Markdown file with its own color, font size and weight per heading level (`#` to `######`). Works in VS Code and VSCodium.
 
-VS Code gives extensions no way to restyle the built-in Outline, and native tree views only allow a label color. So this view is a small webview. It opens in the Explorer; drag it to the secondary sidebar (or wherever the Outline lives) and close the built-in Outline if you like.
+VS Code gives extensions no way to restyle the built-in Outline, and native tree views only allow a label color. So this view is a small webview. It has its own Headings icon in the activity bar; drag it to the secondary sidebar (or wherever the Outline lives) and close the built-in Outline if you like.
 
 ## Features
 - Per-level color, font size and weight. `#` and `##` bold by default. Colors follow the active theme (text, ANSI blue, cyan, magenta, yellow, then the muted description color); override `markdownOutlineHeadingColors.h1` to `h6` in `workbench.colorCustomizations` or a theme.
