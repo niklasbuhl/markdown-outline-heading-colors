@@ -81,26 +81,70 @@ suite(`Headings view in VS Code ${process.env.E2E_VERSION}, sticky scroll ${proc
     await until('Notes.md from the preview tab', () => showing('Notes.md') && view.isPreviewing());
   });
 
-  test('toggle: code to panel preview and back, two tabs throughout', async () => {
+  test('outline stays on a panel preview after its code tab is closed', async () => {
     await openText('Notes.md');
     await until('Notes.md', () => showing('Notes.md'));
-    await view.togglePreview();
+    await vscode.commands.executeCommand('markdown.showPreview', uri('Notes.md'));
     await until('panel preview', () => activeLabel() === 'Preview Notes.md' && view.isPreviewing());
-    await view.togglePreview();
-    await until('code', () => activeLabel() === 'Notes.md' && !view.isPreviewing());
-    await view.togglePreview();
-    await until('panel preview again', () => view.isPreviewing());
-    assert.deepStrictEqual(tabs(), [['Notes.md', 'Preview Notes.md*']]);
+    const group = vscode.window.tabGroups.activeTabGroup;
+    await vscode.window.tabGroups.close(group.tabs.find((t) => t.label === 'Notes.md'), true);
+    await until('code tab closed', () => JSON.stringify(tabs()) === JSON.stringify([['Preview Notes.md*']]));
+    await sleep(1500); // a closed document reaches the extension host after the tab change
+    // Whether or not VS Code closed the document: the outline is on a live copy of the file.
+    await until('outline on an open Notes.md', () => showing('Notes.md') && !view.document.isClosed
+      && vscode.workspace.textDocuments.includes(view.document));
+    assert.strictEqual(view.flat.length, 9);
+    assert.ok(view.isPreviewing());
+    await view.reveal(node('Mid'));
+    await sleep(300);
+    assert.deepStrictEqual(tabs(), [['Preview Notes.md*']]);
   });
 
-  test('toggle: a preview editor returns to itself, not a new panel', async () => {
+  test('toggle: code and panel preview swap in one tab', async () => {
+    await openText('sub/README.md');
+    await openText('Notes.md');
+    await openText('other/README.md');
+    await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', 1);
+    await until('Notes.md', () => showing('Notes.md') && activeLabel() === 'Notes.md');
+    await view.togglePreview();
+    await until('panel preview', () => activeLabel() === 'Preview Notes.md' && view.isPreviewing());
+    assert.deepStrictEqual(tabs(), [['README.md', 'Preview Notes.md*', 'README.md']]);
+    await view.togglePreview();
+    await until('code', () => activeLabel() === 'Notes.md' && !view.isPreviewing());
+    assert.deepStrictEqual(tabs(), [['README.md', 'Notes.md', 'README.md']]);
+    await view.togglePreview();
+    await until('panel preview again', () => view.isPreviewing());
+    assert.deepStrictEqual(tabs(), [['README.md', 'Preview Notes.md*', 'README.md']]);
+  });
+
+  test('toggle: a dirty file is saved, then swapped', async () => {
+    const file = uri('Dirty.md'); // its own file: Notes.md stays as the other tests expect it
+    fs.writeFileSync(file.fsPath, '# Dirty\n\n## Soon\n');
+    try {
+      const editor = await openText('Dirty.md');
+      await until('Dirty.md', () => showing('Dirty.md'));
+      await editor.edit((e) => e.insert(new vscode.Position(3, 0), 'text\n'));
+      assert.ok(editor.document.isDirty);
+      await view.togglePreview();
+      await until('panel preview', () => view.isPreviewing());
+      assert.strictEqual(view.document.isDirty, false);
+      assert.strictEqual(fs.readFileSync(file.fsPath, 'utf8'), '# Dirty\n\n## Soon\ntext\n');
+      assert.deepStrictEqual(tabs(), [['Preview Dirty.md*']]);
+    } finally {
+      await closeAll();
+      fs.unlinkSync(file.fsPath);
+    }
+  });
+
+  test('toggle: a preview editor swaps to code and back to a preview editor, in one tab', async () => {
     await vscode.commands.executeCommand('vscode.openWith', uri('Notes.md'), PREVIEW_EDITOR);
     await until('preview editor', () => showing('Notes.md') && view.isPreviewing());
     await view.togglePreview();
     await until('code', () => !view.isPreviewing());
+    assert.deepStrictEqual(tabs(), [['Notes.md']]);
     await view.togglePreview();
     await until('preview editor again', () => view.isPreviewing());
-    assert.deepStrictEqual(tabs(), [['Notes.md*', 'Notes.md']]);
+    assert.deepStrictEqual(tabs(), [['Notes.md*']]);
     assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab.input.viewType, PREVIEW_EDITOR);
   });
 
@@ -175,12 +219,13 @@ suite(`Headings view in VS Code ${process.env.E2E_VERSION}, sticky scroll ${proc
     await view.reveal(tech);
     assert.deepStrictEqual(view.lastFlash, { line: tech.line, top: tech.line });
     await until('locked preview active', () => (activeLabel() || '').startsWith('['));
-    assert.deepStrictEqual(tabs(), [['Notes.md', '[Preview] Notes.md*']]);
+    assert.deepStrictEqual(tabs(), [['[Preview] Notes.md*']]);
     await view.togglePreview();
     await until('code', () => !view.isPreviewing());
+    assert.deepStrictEqual(tabs(), [['Notes.md']]);
     await view.togglePreview();
-    await until('locked preview again', () => view.isPreviewing() && activeLabel().startsWith('['));
-    assert.deepStrictEqual(tabs(), [['Notes.md', '[Preview] Notes.md*']]);
+    await until('locked preview again', () => view.isPreviewing() && (activeLabel() || '').startsWith('['));
+    assert.deepStrictEqual(tabs(), [['[Preview] Notes.md*']]);
   });
 
   test('panel in the second group: passes through the source there', async () => {

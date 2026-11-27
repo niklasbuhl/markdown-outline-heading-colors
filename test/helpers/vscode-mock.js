@@ -104,6 +104,7 @@ function makeDoc(text, uri = 'file:///notes/Shop.md') {
     getText() { return this.text; },
     get lineCount() { return this.text.split('\n').length; },
     edit(text) { this.text = text; this.version++; },
+    async save() { this.isDirty = false; return true; },
   };
 }
 

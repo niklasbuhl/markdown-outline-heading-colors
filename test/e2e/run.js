@@ -1,6 +1,6 @@
 // End-to-end tests in a real VS Code: the minimum version from package.json and the latest
 // stable, each with sticky scroll on and off. VS Code is downloaded into .vscode-test/.
-// Run: npm run test:e2e   Narrow: E2E_VERSIONS=stable E2E_STICKY=on npm run test:e2e
+// Run: npm run test:e2e   Narrow: E2E_VERSIONS=stable E2E_STICKY=on E2E_GREP=toggle npm run test:e2e
 const fs = require('fs');
 const path = require('path');
 const { runTests } = require('@vscode/test-electron');
@@ -33,7 +33,7 @@ async function main() {
           extensionDevelopmentPath: root,
           extensionTestsPath: path.join(__dirname, 'suite', 'index.js'),
           launchArgs: [workspace, '--disable-extensions', `--user-data-dir=${profile}`, `--extensions-dir=${path.join(profile, 'ext')}`],
-          extensionTestsEnv: { E2E_STICKY: mode, E2E_VERSION: version },
+          extensionTestsEnv: { E2E_STICKY: mode, E2E_VERSION: version, E2E_GREP: process.env.E2E_GREP },
         });
       } catch (err) {
         failed.push(name);

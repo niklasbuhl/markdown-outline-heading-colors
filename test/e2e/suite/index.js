@@ -4,7 +4,7 @@ const path = require('path');
 const Mocha = require('mocha');
 
 exports.run = function run() {
-  const mocha = new Mocha({ ui: 'tdd', timeout: 30000, color: true });
+  const mocha = new Mocha({ ui: 'tdd', timeout: 30000, color: true, grep: process.env.E2E_GREP });
   for (const f of fs.readdirSync(__dirname).filter((f) => f.endsWith('.test.js')).sort()) {
     mocha.addFile(path.join(__dirname, f));
   }

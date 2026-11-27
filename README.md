@@ -10,7 +10,8 @@ VS Code gives extensions no way to restyle the built-in Outline, and native tree
 - Click a heading to jump to it. Click it again (or its chevron) to fold it, in the view and the editor.
 - Follows the cursor and expands the view to show it. The title-bar button shows whether it's on (target) or off (circle).
 - Fold bar `# ## ### All`: fold to a heading level, in the view and the editor. Expand all / collapse all in the title bar, Fold to ## / ### in its `...` menu. Collapsed sections are remembered per file.
-- `Preview` / `Code` at the end of the fold bar swaps the file between the editor and the Markdown preview, in the same editor group.
+- `Preview` / `Code` at the end of the fold bar swaps the file between the editor and the Markdown preview in one tab, at the same tab position. Unsaved changes are saved first; an Untitled file keeps its code tab. The preview comes back as the kind it was (panel, locked panel, or Reopen Editor With).
+- Closing the code tab while the preview is open keeps the outline on the previewed file.
 - While the file shows as a preview, clicking a heading scrolls the preview to it and stays in preview. Headings with non-ASCII slugs (æ ø å, emoji), or a preview outside the first editor group, switch to code for a moment to land: VS Code's preview only finds ASCII heading ids by fragment.
 - Keyboard: arrows, Home/End, Left/Right to collapse/expand, Enter to jump, Space to fold.
 - Hides Foam `#tags` (not numbers like `#123`). Reads `#` headings and underlined (`===` / `---`) headings. Skips front matter and fenced code blocks.
@@ -33,6 +34,7 @@ VS Code gives extensions no way to restyle the built-in Outline, and native tree
 - `markdownOutlineHeadingColors.hideTags` (default `true`): drop Foam `#tags` from labels.
 - `markdownOutlineHeadingColors.followCursor` (default `true`): highlight the heading around the cursor.
 - `markdownOutlineHeadingColors.maxLevel` (default `6`): deepest level shown.
+- `markdownOutlineHeadingColors.revealMargin` (default `2`): lines kept above a clicked heading in the editor, so it lands a little below the top.
 
 ## Colors
 
@@ -64,7 +66,7 @@ No `code`/`codium` on PATH: Command Palette → "Extensions: Install from VSIX..
 
 ## Develop
 
-Open this folder, press F5. The dev host opens `~/dev/notes`. Tests: `npm install` once, then `npm test` (parser, extension logic against a mocked VS Code API, and the webview in jsdom). `npm run test:e2e` runs `test/e2e/` in real VS Code: the minimum version from `package.json` and the latest stable, each with sticky scroll on and off, downloaded into `.vscode-test/`. Narrow it with `E2E_VERSIONS=stable E2E_STICKY=on`.
+Open this folder, press F5. The dev host opens `~/dev/notes`. Tests: `npm install` once, then `npm test` (parser, extension logic against a mocked VS Code API, and the webview in jsdom). `npm run test:e2e` runs `test/e2e/` in real VS Code: the minimum version from `package.json` and the latest stable, each with sticky scroll on and off, downloaded into `.vscode-test/`. Narrow it with `E2E_VERSIONS=stable E2E_STICKY=on`, and to matching tests with `E2E_GREP=toggle`.
 
 - `extension.js`: parses headings, owns all state (collapsed headings per file, fold level, cursor heading), runs the editor's fold commands. The webview sends intents (`reveal`, `toggle`, `foldTo`, `togglePreview`), and the extension re-parses first if the file changed, so lines are never stale.
 - `slug.js`: heading slugs as the Markdown preview makes them (its heading ids), so a click can scroll the preview by fragment.

@@ -206,14 +206,69 @@ test('side-by-side preview: a click still goes to the editor', async () => {
   assert.strictEqual(shows().length, 1);
 });
 
-test('toggle preview: code to preview in place, preview back to code', async () => {
+/** One group in `column` with a single text tab for `doc`, showing. */
+function codeTab(doc, column = 1) {
+  const text = { label: 'text', input: { uri: doc.uri } };
+  const group = { viewColumn: column, activeTab: text, tabs: [text] };
+  text.group = group;
+  vs.window.tabGroups = makeTabGroups([group], vs.calls);
+  return group;
+}
+
+test('toggle preview: code to preview in one tab, preview back to code in one tab', async () => {
   const { view, doc } = setup();
+  codeTab(doc);
   await view.togglePreview();
-  assert.deepStrictEqual(vs.calls.map((c) => c[0]), ['show', 'markdown.showPreview']);
+  assert.deepStrictEqual(vs.calls.map((c) => c[0]), ['show', 'markdown.showPreview', 'closeTab']);
   vs.calls.length = 0;
+  preview(doc, 2, { textTab: false });
+  await view.togglePreview();
+  assert.deepStrictEqual(vs.calls, [['show', 2, false], ['closeTab', 'Preview Shop.md']]);
+  assert.deepStrictEqual(vs.window.tabGroups.all[0].tabs.map((t) => t.label), ['text']);
+});
+
+test('toggle preview: a dirty file is saved before its code tab closes', async () => {
+  const { view, doc } = setup();
+  codeTab(doc);
+  doc.isDirty = true;
+  await view.togglePreview();
+  assert.strictEqual(doc.isDirty, false);
+  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'closeTab'), [['closeTab', 'text']]);
+});
+
+test('toggle preview: a code tab the group already has is shown, the preview closed, nothing moved', async () => {
+  const { view, doc } = setup();
   preview(doc, 2);
   await view.togglePreview();
-  assert.deepStrictEqual(vs.calls, [['show', 2, false]]);
+  assert.deepStrictEqual(vs.calls, [['show', 2, false], ['closeTab', 'Preview Shop.md']]);
+});
+
+test('closing the code tab under a preview keeps the outline on the file', async () => {
+  const { makeDoc: mk } = require('./helpers/vscode-mock');
+  const { view, doc } = setup();
+  preview(doc, 1, { textTab: false });
+  const fresh = mk(doc.text, doc.uri.toString());
+  vs.workspace.textDocuments = [fresh];
+  await view.onClosed(doc);
+  assert.strictEqual(view.document, fresh);
+  assert.strictEqual(view.flat.length, 6);
+  assert.strictEqual(view.isPreviewing(), true);
+});
+
+test('closing a file with no preview clears the outline; a panel of it found later reopens it', async () => {
+  const { makeDoc: mk } = require('./helpers/vscode-mock');
+  const { view, doc } = setup();
+  await view.onClosed(doc);
+  assert.strictEqual(view.document, undefined);
+  const fresh = mk(doc.text, doc.uri.toString());
+  const panel = { label: 'Preview Shop.md', input: { viewType: 'mainThreadWebview-markdown.preview' } };
+  const realOpen = vs.workspace.openTextDocument;
+  vs.workspace.openTextDocument = async (uri) => (uri.toString() === doc.uri.toString() ? fresh : undefined);
+  try {
+    assert.strictEqual(await view.documentFor(panel), fresh);
+  } finally {
+    vs.workspace.openTextDocument = realOpen;
+  }
 });
 
 test('preview mode reaches the view in data, then only on change', () => {
@@ -249,11 +304,11 @@ test('preview editor: a click goes through the source, then reopens the preview 
   assert.deepStrictEqual(previews(), []);
 });
 
-test('preview editor: toggle goes back to code in its group', async () => {
+test('preview editor: toggle swaps it for code in its group', async () => {
   const { view, doc } = setup();
-  preview(doc, 2, { kind: 'editor' });
+  preview(doc, 2, { kind: 'editor', textTab: false });
   await view.togglePreview();
-  assert.deepStrictEqual(vs.calls, [['show', 2, false]]);
+  assert.deepStrictEqual(vs.calls, [['show', 2, false], ['closeTab', 'Shop.md']]);
 });
 
 test('documentFor finds the file a preview tab shows', async () => {
@@ -402,4 +457,128 @@ test('sticky scroll: the aim is clamped to the last line', async () => {
   vs.window.scrollEditor(ed, 7);
   await done;
   assert.deepStrictEqual(ed.revealed, [8]);
+});
+
+test('a click in code keeps revealMargin lines above the heading, cursor on the heading', async () => {
+  const { view, editor } = setup();
+  await view.reveal(view.node(id(view, 'Tech'))); // line 6
+  assert.deepStrictEqual(editor.revealed, [4], 'default margin 2');
+  assert.strictEqual(editor.selection.active.line, 6);
+  vs.config.revealMargin = 0;
+  await view.reveal(view.node(id(view, 'Home'))); // line 2
+  vs.config.revealMargin = 5;
+  await view.reveal(view.node(id(view, 'Home')));
+  assert.deepStrictEqual(editor.revealed, [4, 2, 0], 'clamped at the first line');
+});
+
+// ---------- review fixes ----------
+
+test('preview to code closes this file\'s preview, not a same-named one before it', async () => {
+  const { makeDoc: mk } = require('./helpers/vscode-mock');
+  const { view, doc } = setup();
+  preview(doc, 1, { kind: 'editor', textTab: false });
+  const group = vs.window.tabGroups.all[0];
+  const other = mk('# Other', 'file:///elsewhere/Shop.md');
+  const otherTab = { label: 'Shop.md', input: { viewType: 'vscode.markdown.preview.editor', uri: other.uri }, group };
+  group.tabs.unshift(otherTab);
+  await view.togglePreview();
+  assert.deepStrictEqual(group.tabs.map((t) => t.input.uri.toString() + (t.input.viewType ? '*' : '')),
+    ['file:///elsewhere/Shop.md*', 'file:///notes/Shop.md']);
+});
+
+test('reopening a file closed under its preview keeps folds and the highlighted heading', async () => {
+  const { makeDoc: mk } = require('./helpers/vscode-mock');
+  const { view, doc, posted } = setup();
+  view.toggle(id(view, 'Tech'), false);
+  view.setCursor(id(view, 'Home'));
+  preview(doc, 1, { textTab: false });
+  const fresh = mk(doc.text, doc.uri.toString());
+  vs.workspace.textDocuments = [fresh];
+  posted.length = 0;
+  await view.onClosed(doc);
+  assert.strictEqual(view.document, fresh);
+  assert.strictEqual(view.cursorId, id(view, 'Home'));
+  assert.deepStrictEqual(view.collapsedIds(), [id(view, 'Tech')]);
+  assert.strictEqual(posted[posted.length - 1].scroll, false);
+});
+
+test('a file switched away from Markdown under its preview is not kept', async () => {
+  const { view, doc } = setup();
+  preview(doc, 1, { textTab: false });
+  vs.workspace.textDocuments = [doc];
+  doc.languageId = 'plaintext'; // openTextDocument hands back the same object
+  await view.onClosed(doc);
+  assert.strictEqual(view.document, undefined);
+});
+
+test('an untitled file is never reopened or remembered', async () => {
+  const { makeDoc: mk } = require('./helpers/vscode-mock');
+  const { view } = setup();
+  const untitled = mk('# A', 'untitled:Untitled-1');
+  untitled.isUntitled = true;
+  view.setDocument(untitled);
+  await view.onClosed(untitled);
+  assert.strictEqual(view.document, undefined);
+  assert.strictEqual(view.closedUri, undefined);
+});
+
+test('a closed file does not win a panel over another open file with its name', async () => {
+  const { makeDoc: mk } = require('./helpers/vscode-mock');
+  const { view, doc } = setup();
+  await view.onClosed(doc); // no preview: cleared, remembered
+  vs.workspace.textDocuments = [mk('# Other', 'file:///elsewhere/Shop.md')];
+  const panel = { label: 'Preview Shop.md', input: { viewType: 'mainThreadWebview-markdown.preview' } };
+  assert.strictEqual(await view.documentFor(panel), undefined);
+});
+
+test('toggle: an untitled file is not saved and keeps its code tab', async () => {
+  const { makeDoc: mk } = require('./helpers/vscode-mock');
+  const { view, editor } = setup();
+  const untitled = mk('# A', 'untitled:Untitled-1');
+  untitled.isUntitled = true;
+  untitled.isDirty = true;
+  editor.document = untitled;
+  view.setDocument(untitled);
+  codeTab(untitled);
+  vs.calls.length = 0;
+  await view.togglePreview();
+  assert.strictEqual(untitled.isDirty, true);
+  assert.deepStrictEqual(vs.calls.map((c) => c[0]), ['show', 'markdown.showPreview']);
+});
+
+test('toggle: a Reopen Editor With preview comes back as one, a locked panel locked', async () => {
+  const { view, doc, editor } = setup();
+  preview(doc, 1, { kind: 'editor', textTab: false });
+  await view.togglePreview();
+  vs.window.visibleTextEditors = [editor];
+  vs.window.activeTextEditor = editor;
+  vs.calls.length = 0;
+  await view.togglePreview();
+  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'vscode.openWith').map((c) => c[2]), ['vscode.markdown.preview.editor']);
+  assert.deepStrictEqual(previews(), []);
+
+  preview(doc, 1, { locked: true, textTab: false });
+  await view.togglePreview();
+  vs.window.visibleTextEditors = [editor];
+  vs.window.activeTextEditor = editor;
+  vs.calls.length = 0;
+  await view.togglePreview();
+  assert.deepStrictEqual(vs.calls.filter((c) => /^markdown\./.test(c[0])).map((c) => c[0]),
+    ['markdown.showPreview', 'markdown.preview.toggleLock']);
+});
+
+test('toggle: a double click swaps once', async () => {
+  const { view, doc } = setup();
+  codeTab(doc);
+  await Promise.all([view.togglePreview(), view.togglePreview()]);
+  assert.strictEqual(previews().length, 1);
+  assert.strictEqual(vs.calls.filter((c) => c[0] === 'closeTab').length, 1);
+});
+
+test('revealMargin is at most half the lines the editor shows', async () => {
+  const { view, editor } = setup();
+  vs.config.revealMargin = 15;
+  editor.visibleRanges = [{ start: { line: 0 }, end: { line: 4 } }];
+  await view.reveal(view.node(id(view, 'Laptop'))); // line 7
+  assert.deepStrictEqual(editor.revealed, [5]);
 });

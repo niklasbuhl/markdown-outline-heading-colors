@@ -2,7 +2,7 @@
   "name": "markdown-outline-heading-colors",
   "displayName": "Markdown Outline Heading Colors",
   "description": "A Markdown headings outline with per-level color, size and weight.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "niklasbuhl",
   "license": "MIT",
   "engines": {
@@ -262,6 +262,13 @@
           "minimum": 1,
           "maximum": 6,
           "description": "Deepest heading level to show."
+        },
+        "markdownOutlineHeadingColors.revealMargin": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 20,
+          "description": "Lines kept above a heading clicked in the view, so it lands a little below the top of the editor."
         }
       }
     },

@@ -267,6 +267,9 @@ class HeadingsView {
     this.flashing = 0; // reveals passing through the source; the mode is held meanwhile
     this.lastFlash = undefined; // { line, top } of the last pass through the source (e2e tests)
     this.rendered = undefined; // rows the webview last rendered (e2e tests)
+    this.closedUri = undefined; // file of the document last closed with no preview left, see onClosed
+    this.previewKinds = new Map(); // docKey -> { kind, locked } of a preview the toggle closed
+    this.toggling = undefined; // the running togglePreview, so a double click runs it once
     this.store = { ...context.workspaceState.get(STATE_KEY, {}) }; // docKey -> { collapsed, level }
   }
 
@@ -388,6 +391,7 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
 
   setDocument(doc) {
     this.document = doc;
+    this.closedUri = undefined;
     const saved = doc ? this.store[this.docKey] : undefined;
     this.collapsed = new Set(saved ? saved.collapsed : []);
     this.level = saved && saved.level !== undefined ? saved.level : null;
@@ -546,7 +550,13 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     const editor = await this.showEditor(false);
     const pos = new vscode.Position(line, 0);
     editor.selection = new vscode.Selection(pos, pos);
-    editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.AtTop);
+    // Keep a few lines above the heading in view; the cursor stays on the heading. At most half
+    // the lines the editor shows, so a short split still shows the heading.
+    let margin = Math.max(0, Math.floor(Number(this.config().get('revealMargin', 2)) || 0));
+    const shown = editor.visibleRanges && editor.visibleRanges[0];
+    if (shown && shown.end) margin = Math.min(margin, Math.floor((shown.end.line - shown.start.line) / 2));
+    const top = new vscode.Position(Math.max(0, line - margin), 0);
+    editor.revealRange(new vscode.Range(top, top), vscode.TextEditorRevealType.AtTop);
   }
 
   // ----- preview -----
@@ -555,7 +565,7 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
   isPreviewOfDoc(tab) {
     const p = previewOf(tab);
     if (!p || !this.document) return false;
-    return p.kind === 'editor' ? p.uri.toString() === this.docKey : this.panelDocument(p.name) === this.document;
+    return (p.kind === 'editor' ? p.uri.toString() : this.panelUri(p.name)) === this.docKey;
   }
 
   /** The visible tab showing this document in a Markdown preview, active group first. */
@@ -571,23 +581,75 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
   }
 
   /**
-   * The document a preview panel labelled with file `name` shows. A panel has no uri, so this is
-   * the one open Markdown document (the preview keeps its file open) with that name, or
-   * undefined when several share it (two README.md): better no preview handling than the wrong file.
+   * The file (uri string) a preview panel labelled with file `name` shows. A panel has no uri, so
+   * this is the one Markdown file with that name among the open documents (the preview keeps its
+   * file open), the current one and the one last closed, or undefined when several share it (two
+   * README.md): better no preview handling than the wrong file.
    */
-  panelDocument(name) {
+  panelUri(name) {
+    const hits = new Set();
     // A fragment click leaves a second document open for the same file (x.md#tech): not another file.
-    const hits = vscode.workspace.textDocuments.filter((d) => d.languageId === 'markdown' && !d.uri.fragment
-      && basename(d.uri) === name);
-    if (this.document && basename(this.document.uri) === name && !hits.includes(this.document)) hits.push(this.document);
-    return hits.length === 1 ? hits[0] : undefined;
+    for (const d of vscode.workspace.textDocuments) {
+      if (d.languageId === 'markdown' && !d.uri.fragment && basename(d.uri) === name) hits.add(d.uri.toString());
+    }
+    // The current document may be closed already, or reopened as another object: same file.
+    for (const uri of [this.document && this.document.uri, this.closedUri]) {
+      if (uri && basename(uri) === name) hits.add(uri.toString());
+    }
+    return hits.size === 1 ? [...hits][0] : undefined;
+  }
+
+  /** The open document a preview panel labelled `name` shows (see panelUri), if it is open. */
+  panelDocument(name) {
+    const key = this.panelUri(name);
+    if (!key) return undefined;
+    if (this.document && this.docKey === key) return this.document;
+    return vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+  }
+
+  /** Is this document still shown in a Markdown preview, in any tab of any group? */
+  hasPreview() {
+    const groups = vscode.window.tabGroups;
+    return !!groups && groups.all.some((g) => g.tabs.some((t) => this.isPreviewOfDoc(t)));
+  }
+
+  /**
+   * The document was closed: its last code tab went, or its language changed. A preview showing
+   * it keeps the outline: reopen it, so panelDocument, reveal and edits on disk keep working, and
+   * keep the folds and the highlighted heading. Else clear the view and remember the file, so a
+   * panel preview of it can still be told later. An untitled file is never reopened: that would
+   * make a new, empty one.
+   */
+  async onClosed(doc) {
+    if (doc !== this.document) return;
+    if (!doc.isUntitled && this.hasPreview()) {
+      let fresh;
+      try {
+        fresh = await vscode.workspace.openTextDocument(doc.uri);
+      } catch (err) {
+        // deleted on disk: clear below
+      }
+      if (this.document !== doc) return;
+      if (fresh && fresh.languageId === 'markdown' && !fresh.isClosed) {
+        this.document = fresh; // same file: state stays
+        this.rebuild();
+        return;
+      }
+    }
+    this.setDocument(undefined);
+    if (!doc.isUntitled) this.closedUri = doc.uri;
   }
 
   /** The Markdown document a preview tab shows, if it can be told. */
   async documentFor(tab) {
     const p = previewOf(tab);
     if (!p) return undefined;
-    if (p.kind === 'panel') return this.panelDocument(p.name);
+    if (p.kind === 'panel') {
+      const key = this.panelUri(p.name);
+      if (!key) return undefined;
+      // Not open any more: the file closed before its panel did.
+      return this.panelDocument(p.name) || vscode.workspace.openTextDocument(this.closedUri);
+    }
     const key = p.uri.toString();
     return vscode.workspace.textDocuments.find((d) => d.uri.toString() === key)
       || vscode.workspace.openTextDocument(p.uri);
@@ -670,22 +732,78 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     }
   }
 
-  /** Swap the document between code and preview in the same group. */
-  async togglePreview() {
+  /**
+   * Swap the document between code and preview in one tab: the other one opens (or is shown, if
+   * the group has it), the old one is closed, and a newly opened one takes the old one's place.
+   * A preview comes back as the kind it was (panel, locked panel, or Reopen Editor With).
+   * An untitled file keeps its code tab: closing it would discard it, saving would ask for a path.
+   */
+  togglePreview() {
+    if (!this.toggling) {
+      this.toggling = this.swap().finally(() => { this.toggling = undefined; });
+    }
+    return this.toggling;
+  }
+
+  async swap() {
     const doc = this.document;
     if (!doc) return;
-    const tab = this.isPreviewing() ? this.previewTab() : undefined;
-    if (tab) {
-      await vscode.window.showTextDocument(doc, { viewColumn: tab.group.viewColumn });
-      return;
+    const key = this.docKey;
+    this.flashing++; // the button flips once, when the swap is done
+    try {
+      const tab = this.isPreviewing() ? this.previewTab() : undefined;
+      if (tab) {
+        const column = tab.group.viewColumn;
+        const p = previewOf(tab);
+        // A code tab the group already has stays where it is; a new one takes the preview's place.
+        const index = tabIn(column, (t) => isTextTab(t, key)) ? -1 : tab.group.tabs.indexOf(tab);
+        await vscode.window.showTextDocument(doc, { viewColumn: column, preview: false });
+        const old = tabIn(column, (t) => t === tab) || tabIn(column, (t) => t.label === tab.label && this.isPreviewOfDoc(t));
+        if (old) {
+          this.previewKinds.set(key, { kind: p.kind, locked: !!p.locked });
+          await vscode.window.tabGroups.close(old, true);
+        }
+        await keepPosition(column, index);
+        return;
+      }
+      const editor = await this.showEditor(false); // a preview opens in the editor's group, at its top line
+      const column = editor.viewColumn;
+      const text = tabIn(column, (t) => isTextTab(t, key));
+      const index = text ? text.group.tabs.indexOf(text) : -1;
+      if (doc.isDirty && !doc.isUntitled) await doc.save(); // closing the code tab would ask
+      // Return to a preview the group already has, rather than open another kind beside it.
+      const existing = tabIn(column, (t) => this.isPreviewOfDoc(t));
+      const was = this.previewKinds.get(key) || { kind: 'panel', locked: false };
+      if (existing) await this.showPreviewTab(previewOf(existing), column, existing.label);
+      else if (was.kind === 'editor') await vscode.commands.executeCommand('vscode.openWith', doc.uri, PREVIEW_EDITOR, column);
+      else {
+        await vscode.commands.executeCommand('markdown.showPreview', doc.uri);
+        if (was.locked) await vscode.commands.executeCommand('markdown.preview.toggleLock');
+      }
+      this.previewKinds.delete(key);
+      const old = tabIn(column, (t) => isTextTab(t, key));
+      if (old && !doc.isUntitled && !doc.isDirty) await vscode.window.tabGroups.close(old, true); // onClosed keeps the outline
+      if (!existing && !doc.isUntitled) await keepPosition(column, index);
+    } finally {
+      this.flashing--;
+      this.syncPreview();
     }
-    const editor = await this.showEditor(false); // a preview opens in the editor's group, at its top line
-    // Return to a preview the group already has, rather than open another kind beside it.
-    const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === editor.viewColumn);
-    const existing = group && group.tabs.find((t) => this.isPreviewOfDoc(t));
-    if (existing) await this.showPreviewTab(previewOf(existing), editor.viewColumn, existing.label);
-    else await vscode.commands.executeCommand('markdown.showPreview', doc.uri);
   }
+}
+
+/** The first tab in the group at `column` that matches. */
+function tabIn(column, match) {
+  const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
+  return group ? group.tabs.find(match) : undefined;
+}
+
+/** Move the active tab of the group at `column` to `index`, where the tab it replaced sat. */
+async function keepPosition(column, index) {
+  const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
+  if (!group || index < 0 || !group.activeTab) return;
+  const at = group.tabs.indexOf(group.activeTab);
+  if (at < 0 || at === index) return;
+  await vscode.commands.executeCommand('moveActiveEditor', { to: 'position', by: 'tab', value: index + 1 });
 }
 
 /**
@@ -794,7 +912,7 @@ function activate(context) {
     }),
 
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      if (doc === view.document) view.setDocument(undefined);
+      view.onClosed(doc).catch((err) => console.error(`[${NS}] close:`, err));
     }),
 
     vscode.window.onDidChangeTextEditorSelection((e) => view.onCursor(e.textEditor)),
