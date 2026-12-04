@@ -98,6 +98,22 @@ suite(`Headings view in VS Code ${process.env.E2E_VERSION}, sticky scroll ${proc
     await view.reveal(node('Mid'));
     await sleep(300);
     assert.deepStrictEqual(tabs(), [['Preview Notes.md*']]);
+    // Its last tab closed: the view empties at once, the document may stay open long after.
+    await vscode.window.tabGroups.close(vscode.window.tabGroups.activeTabGroup.tabs[0], true);
+    await until('view emptied', () => !view.document);
+  });
+
+  test('closing the last code tab empties the view, another open Markdown tab keeps it', async () => {
+    await openText('Deep.md', vscode.ViewColumn.Two);
+    await openText('Notes.md', vscode.ViewColumn.One);
+    await until('Notes.md', () => showing('Notes.md'));
+    const notes = vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.label === 'Notes.md');
+    await vscode.window.tabGroups.close(notes, true);
+    await until('Deep.md, the active editor now', () => showing('Deep.md'));
+    await vscode.window.tabGroups.close(vscode.window.tabGroups.all.find((g) => g.tabs.length).tabs[0], true);
+    await until('view emptied', () => !view.document);
+    await sleep(300);
+    assert.strictEqual(view.docKey, null);
   });
 
   test('toggle: code and panel preview swap in one tab', async () => {
@@ -199,6 +215,36 @@ suite(`Headings view in VS Code ${process.env.E2E_VERSION}, sticky scroll ${proc
     await until('back in preview', () => view.isPreviewing());
   });
 
+  for (const heading of ['Two', 'Three', 'Four', 'Back']) {
+    test(`nested heading "${heading}": the source's top line is exactly the heading, whatever sticky shows`, async () => {
+      await vscode.commands.executeCommand('vscode.openWith', uri('Deep.md'), PREVIEW_EDITOR);
+      await until('preview editor', () => showing('Deep.md') && view.isPreviewing());
+      const h = node(heading);
+      await view.reveal(h);
+      assert.deepStrictEqual(view.lastFlash, { line: h.line, top: h.line });
+      await until('back in preview', () => view.isPreviewing());
+    });
+  }
+
+  for (const left of [0, 1]) {
+    test(`passing through the source keeps the tab order, preview moved ${left} left of its code tab`, async () => {
+      await openText('Deep.md');
+      await openText('Notes.md');
+      await vscode.commands.executeCommand('markdown.showPreview', uri('Notes.md'));
+      await until('panel preview', () => showing('Notes.md') && view.isPreviewing());
+      for (let i = 0; i < left; i++) await vscode.commands.executeCommand('workbench.action.moveEditorLeftInGroup');
+      await sleep(200);
+      const before = JSON.stringify(tabs());
+      assert.strictEqual(tabs()[0].length, 3, before);
+      const h = node('Æbler og pærer');
+      await view.reveal(h);
+      assert.deepStrictEqual(view.lastFlash, { line: h.line, top: h.line });
+      await until('back in preview', () => view.isPreviewing());
+      await sleep(300);
+      assert.strictEqual(JSON.stringify(tabs()), before);
+    });
+  }
+
   test('preview editor with no code tab: the source tab opened for the flash is closed again', async () => {
     await vscode.commands.executeCommand('vscode.openWith', uri('Notes.md'), PREVIEW_EDITOR);
     await until('preview editor', () => showing('Notes.md') && view.isPreviewing());
@@ -216,8 +262,10 @@ suite(`Headings view in VS Code ${process.env.E2E_VERSION}, sticky scroll ${proc
     await vscode.commands.executeCommand('markdown.preview.toggleLock');
     await until('locked label', () => (activeLabel() || '').startsWith('['));
     const tech = view.flat.filter((n) => n.text === 'Tech')[1]; // the second Tech
+    view.lastFlash = undefined;
     await view.reveal(tech);
-    assert.deepStrictEqual(view.lastFlash, { line: tech.line, top: tech.line });
+    await sleep(300);
+    assert.strictEqual(view.lastFlash, undefined, 'scrolled by fragment, no pass through the source');
     await until('locked preview active', () => (activeLabel() || '').startsWith('['));
     assert.deepStrictEqual(tabs(), [['[Preview] Notes.md*']]);
     await view.togglePreview();

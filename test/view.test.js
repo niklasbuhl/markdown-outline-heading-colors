@@ -384,32 +384,33 @@ test('a heading with an invalid entity does not break the outline', () => {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
-test('locked panel: no unlocked twin, its tab is brought back by index', async () => {
+test('locked panel: scrolled by fragment, asked for as locked so no unlocked twin opens', async () => {
   const { view, doc } = setup();
   preview(doc, 1, { locked: true });
-  const done = view.reveal(view.node(id(view, 'Tech')));
-  await tick();
-  vs.window.scrollEditor(vs.window.activeTextEditor, 6);
-  await done;
-  assert.deepStrictEqual(previews(), []);
-  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'workbench.action.openEditorAtIndex'), [['workbench.action.openEditorAtIndex', 1]]);
+  await view.reveal(view.node(id(view, 'Tech')));
+  const shown = vs.calls.filter((c) => c[0] === 'markdown.showPreview');
+  assert.strictEqual(shown.length, 1);
+  assert.strictEqual(shown[0][1].fragment, 'tech');
+  assert.deepStrictEqual(shown[0][3], { locked: true });
+  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'show'), [], 'no pass through the source');
 });
 
-test('source route closes a text tab it opened, keeps one that was there', async () => {
+test('source route replaces the preview with a new one, closes a text tab it opened, keeps one that was there', async () => {
   const { view, doc } = setup();
   preview(doc, 1, { kind: 'editor', textTab: false });
   let done = view.reveal(view.node(id(view, 'Tech')));
   await tick();
   vs.window.scrollEditor(vs.window.activeTextEditor, 6);
   await done;
-  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'closeTab'), [['closeTab', 'text']]);
+  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'closeTab' || c[0] === 'vscode.openWith').map((c) => c.slice(0, 2)),
+    [['closeTab', 'Shop.md'], ['vscode.openWith', doc.uri], ['closeTab', 'text']]);
   vs.calls.length = 0;
   preview(doc, 1, { kind: 'editor' });
   done = view.reveal(view.node(id(view, 'Home')));
   await tick();
   vs.window.scrollEditor(vs.window.activeTextEditor, 2);
   await done;
-  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'closeTab'), []);
+  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'closeTab'), [['closeTab', 'Shop.md']]);
 });
 
 test('toggle from code returns to the preview editor the group has, not a new panel', async () => {
@@ -563,8 +564,8 @@ test('toggle: a Reopen Editor With preview comes back as one, a locked panel loc
   vs.window.activeTextEditor = editor;
   vs.calls.length = 0;
   await view.togglePreview();
-  assert.deepStrictEqual(vs.calls.filter((c) => /^markdown\./.test(c[0])).map((c) => c[0]),
-    ['markdown.showPreview', 'markdown.preview.toggleLock']);
+  assert.deepStrictEqual(vs.calls.filter((c) => /^markdown\./.test(c[0])).map((c) => [c[0], c[3]]),
+    [['markdown.showPreview', { locked: true }]]);
 });
 
 test('toggle: a double click swaps once', async () => {
@@ -581,4 +582,77 @@ test('revealMargin is at most half the lines the editor shows', async () => {
   editor.visibleRanges = [{ start: { line: 0 }, end: { line: 4 } }];
   await view.reveal(view.node(id(view, 'Laptop'))); // line 7
   assert.deepStrictEqual(editor.revealed, [5]);
+});
+
+/** Resolve once `ed` has been revealed `n` times. */
+async function revealedTimes(ed, n) {
+  while (ed.revealed.length < n) await new Promise((r) => setTimeout(r, 5));
+}
+
+test('sticky scroll: a reveal that stops short by fewer sticky lines is corrected until the heading is on top', async () => {
+  const { view, doc } = setup();
+  vs.config['stickyScroll.enabled'] = true;
+  vs.config['stickyScroll.maxLineCount'] = 5;
+  preview(doc, 2);
+  const done = view.reveal(view.node(id(view, 'Home'))); // line 2
+  await tick();
+  const ed = vs.window.activeTextEditor;
+  vs.window.scrollEditor(ed, 5); // only 2 sticky lines: aimed at 7, top is 5
+  await revealedTimes(ed, 2);
+  vs.window.scrollEditor(ed, 2);
+  await done;
+  assert.deepStrictEqual(ed.revealed, [7, 4]);
+  assert.deepStrictEqual(view.lastFlash, { line: 2, top: 2 });
+});
+
+test('a restored scroll position far off is not taken for sticky lines: the same aim is tried again', async () => {
+  const { view, doc } = setup();
+  vs.config['stickyScroll.enabled'] = true;
+  vs.config['stickyScroll.maxLineCount'] = 5;
+  preview(doc, 2);
+  const done = view.reveal(view.node(id(view, 'Tech'))); // line 6
+  await tick();
+  const ed = vs.window.activeTextEditor;
+  vs.window.scrollEditor(ed, 0); // the tab's old position came back after the reveal
+  await revealedTimes(ed, 2);
+  vs.window.scrollEditor(ed, 6);
+  await done;
+  assert.deepStrictEqual(ed.revealed, [8, 8]);
+});
+
+test('locked panel outside the active column: passes through the source, then a new locked panel replaces it', async () => {
+  const { view, doc } = setup();
+  preview(doc, 2, { locked: true });
+  const done = view.reveal(view.node(id(view, 'Tech')));
+  await tick();
+  vs.window.scrollEditor(vs.window.activeTextEditor, 6);
+  await done;
+  assert.deepStrictEqual(view.lastFlash, { line: 6, top: 6 });
+  assert.deepStrictEqual(vs.calls.filter((c) => c[0] === 'closeTab'), [['closeTab', '[Preview] Shop.md']], 'the text tab that was there stays');
+  const shown = vs.calls.filter((c) => c[0] === 'markdown.showPreview');
+  assert.deepStrictEqual(shown.map((c) => [c[1].fragment, c[3]]), [['', { locked: true }]]);
+});
+
+test('the last tab of the document closed: the view empties, a tab left keeps it', async () => {
+  const { view, doc, posted } = setup();
+  const text = { label: 'text', input: { uri: doc.uri } };
+  const group = { viewColumn: 1, activeTab: text, tabs: [text] };
+  text.group = group;
+  vs.window.tabGroups = makeTabGroups([group], vs.calls);
+  assert.strictEqual(view.onTabsClosed(), false);
+  assert.strictEqual(view.document, doc);
+  group.tabs = [];
+  group.activeTab = undefined;
+  assert.strictEqual(view.onTabsClosed(), true);
+  assert.strictEqual(view.document, undefined);
+  assert.strictEqual(posted[posted.length - 1].docKey, null);
+});
+
+test('the last tab closing while the view swaps or passes through the source is not a close', async () => {
+  const { view } = setup();
+  view.flashing = 1;
+  assert.strictEqual(view.onTabsClosed(), false);
+  view.flashing = 0;
+  view.toggling = Promise.resolve();
+  assert.strictEqual(view.onTabsClosed(), false);
 });

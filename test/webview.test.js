@@ -62,30 +62,16 @@ test('asks for data, then renders all headings and reports the row count', () =>
   assert.deepStrictEqual(v.sent[v.sent.length - 1], { type: 'rendered', rows: 0 });
 });
 
-test('click jumps, second click folds, by id', () => {
+test('click jumps by id, a second click jumps again and never folds', () => {
   const v = load();
   v.data();
   v.click(v.row('Home').querySelector('.label'));
   assert.deepStrictEqual(v.last(), { type: 'reveal', id: idOf('Home') });
   v.click(v.row('Home').querySelector('.label'));
-  assert.deepStrictEqual(v.last(), { type: 'toggle', id: idOf('Home'), open: undefined });
-});
-
-test('second click on a heading with nothing to fold jumps again', () => {
-  const v = load();
-  v.data();
-  v.click(v.row('Toiletries').querySelector('.label'));
-  v.click(v.row('Toiletries').querySelector('.label'));
-  assert.deepStrictEqual(v.intents().slice(1).map((m) => m.type), ['reveal', 'reveal']);
-});
-
-test('cursor moving to another heading resets the second-click state', () => {
-  const v = load();
-  v.data();
-  v.click(v.row('Home').querySelector('.label'));
-  v.post({ type: 'cursor', id: idOf('Tech') });
-  v.click(v.row('Home').querySelector('.label'));
-  assert.strictEqual(v.last().type, 'reveal');
+  assert.deepStrictEqual(v.intents().slice(1), [
+    { type: 'reveal', id: idOf('Home') },
+    { type: 'reveal', id: idOf('Home') },
+  ]);
 });
 
 test('cursor message moves the highlight without rebuilding rows', () => {

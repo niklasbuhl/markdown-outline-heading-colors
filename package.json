@@ -1,8 +1,8 @@
 {
   "name": "markdown-outline-heading-colors",
-  "displayName": "Markdown Outline Heading Colors",
-  "description": "A Markdown headings outline with per-level color, size and weight.",
-  "version": "0.8.0",
+  "displayName": "Markdown Headings Overview",
+  "description": "A Markdown headings overview with per-level color, size and weight.",
+  "version": "0.9.4",
   "publisher": "niklasbuhl",
   "license": "MIT",
   "engines": {
@@ -26,7 +26,7 @@
       "activitybar": [
         {
           "id": "markdownOutlineHeadingColors",
-          "title": "Headings",
+          "title": "Headings Overview",
           "icon": "media/headings.svg"
         }
       ]
@@ -35,7 +35,7 @@
       "markdownOutlineHeadingColors": [
         {
           "id": "markdownOutlineHeadingColors.headings",
-          "name": "Headings",
+          "name": "Headings Overview",
           "icon": "$(list-tree)",
           "type": "webview"
         }
@@ -176,7 +176,7 @@
       ]
     },
     "configuration": {
-      "title": "Markdown Outline Heading Colors",
+      "title": "Markdown Headings Overview",
       "properties": {
         "markdownOutlineHeadingColors.fontSizes": {
           "type": "array",

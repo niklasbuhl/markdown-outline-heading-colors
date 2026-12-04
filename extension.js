@@ -46,6 +46,90 @@ function stripTags(text) {
     .trim();
 }
 
+const CODE_SPAN = /(`+)(?:[^`]|[^`][\s\S]*?[^`])\1(?!`)/y;
+const LINK_DEF = /^ {0,3}\[([^\]^][^\]]*)\]:[ \t]*\S/gm;
+
+/** Normalised reference label: case and runs of whitespace don't matter. */
+const refLabel = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Labels of the link reference definitions (`[ref]: url`) in a document. */
+function linkRefs(text) {
+  const refs = new Set();
+  for (const m of text.matchAll(LINK_DEF)) refs.add(refLabel(m[1]));
+  return refs;
+}
+
+/** Index of the bracket closing the one at `open`, nested ones and escapes skipped; -1 if none. */
+function closing(text, open, o, c) {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === o) depth++;
+    else if (text[i] === c && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Index of the `)` ending a link destination and title opened at `open`; -1 if none. */
+function destinationEnd(text, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') { i++; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if ((ch === '"' || ch === "'") && /\s/.test(text[i - 1])) quote = ch; // a title
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * Show links as their text: `[Title](url)`, and with the document's reference definitions `refs`
+ * also `[Title][ref]`, `[Title][]` and `[Title]`. Images, [[wikilinks]], footnotes, escaped
+ * brackets, code spans and brackets that aren't links (`config[a][b]`) stay as they are.
+ */
+function stripLinks(text, refs) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\') { out += text.slice(i, i + 2); i += 2; continue; }
+    if (ch === '`') {
+      CODE_SPAN.lastIndex = i;
+      const m = CODE_SPAN.exec(text);
+      const span = m ? m[0] : /^`+/.exec(text.slice(i))[0];
+      out += span;
+      i += span.length;
+      continue;
+    }
+    if (ch === '[' && text[i - 1] !== '!' && text[i - 1] !== '[' && text[i + 1] !== '[' && text[i + 1] !== '^') {
+      const close = closing(text, i, '[', ']');
+      if (close > 0) {
+        const inner = text.slice(i + 1, close);
+        let end = -1;
+        if (text[close + 1] === '(') {
+          end = destinationEnd(text, close + 1);
+        } else if (refs && text[close + 1] === '[') {
+          const ref = closing(text, close + 1, '[', ']');
+          if (ref > 0 && refs.has(refLabel(text.slice(close + 2, ref) || inner))) end = ref;
+        } else if (refs && refs.has(refLabel(inner))) {
+          end = close;
+        }
+        if (end > 0) {
+          out += stripLinks(inner, refs);
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 /** Can this line be (part of) a paragraph, and so the text of a setext heading? */
 function isParagraphLine(line) {
   return !BLANK.test(line)
@@ -176,7 +260,8 @@ function flatten(roots) {
 /** Plain data for the webview, with display text applied. */
 function serialize(nodes, opts) {
   return nodes.map((n) => {
-    let text = opts.hideTags ? stripTags(n.text) : n.text;
+    let text = stripLinks(n.text, opts.refs);
+    if (opts.hideTags) text = stripTags(text);
     if (opts.showHashes) text = `${'#'.repeat(n.level)} ${text}`;
     return {
       id: n.id,
@@ -315,7 +400,7 @@ class HeadingsView {
 ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to ###')}${btn(0, 'All', 'Expand all')}
 <button type="button" id="preview" data-action="preview" title="Show preview">Preview</button>
 </div>
-<div id="tree" role="tree" tabindex="0" aria-label="Headings"></div>
+<div id="tree" role="tree" tabindex="0" aria-label="Headings Overview"></div>
 <p id="empty" hidden></p>
 <script nonce="${n}" src="${js}"></script>
 </body>
@@ -377,7 +462,7 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     this.send({
       type: 'data',
       docKey: this.docKey,
-      nodes: serialize(this.roots, { hideTags: cfg.get('hideTags', true), showHashes: cfg.get('showHashes', false) }),
+      nodes: serialize(this.roots, { hideTags: cfg.get('hideTags', true), showHashes: cfg.get('showHashes', false), refs: this.refs }),
       collapsed: this.collapsedIds(),
       level: this.level,
       cursorId: this.cursorId,
@@ -432,6 +517,7 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     const text = doc ? doc.getText() : '';
     const parsed = doc ? parseHeadings(text) : [];
     this.roots = buildTree(parsed, this.config().get('maxLevel', 6));
+    this.refs = linkRefs(text);
     try {
       this.slugs = slugsByLine(parsed, text); // all levels: the preview numbers duplicates across them
     } catch (err) {
@@ -614,6 +700,28 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
   }
 
   /**
+   * Is this document in any tab of any group: as code, in a diff, or as a preview? VS Code closes
+   * a document only some time after its last tab (or never, while another extension holds it), so
+   * a closed tab is told by this, not by onDidCloseTextDocument.
+   */
+  isInTab() {
+    const groups = vscode.window.tabGroups;
+    if (!this.document || !groups) return false;
+    const key = this.docKey;
+    const diff = (t) => !!(t.input && t.input.modified && t.input.modified.toString() === key);
+    return groups.all.some((g) => g.tabs.some((t) => isTextTab(t, key) || diff(t) || this.isPreviewOfDoc(t)));
+  }
+
+  /** The document's last tab closed: clear the view, and remember the file as onClosed does. */
+  onTabsClosed() {
+    if (!this.document || this.flashing || this.toggling || this.isInTab()) return false;
+    const doc = this.document;
+    this.setDocument(undefined);
+    if (!doc.isUntitled) this.closedUri = doc.uri;
+    return true;
+  }
+
+  /**
    * The document was closed: its last code tab went, or its language changed. A preview showing
    * it keeps the outline: reopen it, so panelDocument, reveal and edits on disk keep working, and
    * keep the folds and the highlighted heading. Else clear the view and remember the file, so a
@@ -685,32 +793,39 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
     const p = previewOf(tab);
     const column = tab.group.viewColumn;
     const slug = this.slugs.get(node.line);
-    // An unlocked panel: markdown.showPreview reuses the one in the active text editor's column
-    // (1 without one) and scrolls to the element whose id is encodeURIComponent(fragment), so
-    // ASCII slugs only. A locked panel would get an unlocked twin.
+    // A panel: markdown.showPreview reuses the one in the active text editor's column (1 without
+    // one), locked or not as asked, and scrolls to the element whose id is
+    // encodeURIComponent(fragment), so ASCII slugs only.
     const active = vscode.window.activeTextEditor;
-    if (p.kind === 'panel' && !p.locked && slug && encodeURIComponent(slug) === slug
+    if (p.kind === 'panel' && slug && encodeURIComponent(slug) === slug
       && column === ((active && active.viewColumn) || 1)) {
       this.setCursor(node.id);
-      await vscode.commands.executeCommand('markdown.showPreview', doc.uri.with({ fragment: slug }));
+      await vscode.commands.executeCommand('markdown.showPreview', doc.uri.with({ fragment: slug }), undefined, { locked: !!p.locked });
       return;
     }
-    // Otherwise put the heading at the top of the source in the preview's group, then bring the
-    // preview back. Every preview follows the source's top line as it scrolls.
+    // Otherwise put the heading at the top of the source in the preview's group, then replace the
+    // preview with a new one of its kind: a new preview opens at the source's top line. The old
+    // one, hidden meanwhile, would come back at its own old scroll position.
     this.flashing++; // the button stays on Code through the round trip
     try {
       const key = this.docKey;
       const hadText = tab.group.tabs.some((t) => isTextTab(t, key));
+      const index = tab.group.tabs.indexOf(tab);
       const editor = await vscode.window.showTextDocument(doc, { viewColumn: column });
       const top = await scrollToTop(editor, node.line);
       this.lastFlash = { line: node.line, top };
-      await this.showPreviewTab(p, column, tab.label);
+      const old = tabIn(column, (t) => t.label === tab.label && this.isPreviewOfDoc(t));
+      if (old) await vscode.window.tabGroups.close(old, true);
+      if (p.kind === 'editor') await vscode.commands.executeCommand('vscode.openWith', doc.uri, PREVIEW_EDITOR, column);
+      else await vscode.commands.executeCommand('markdown.showPreview', doc.uri, undefined, { locked: !!p.locked });
+      // showPreview returns before its tab reaches tabGroups: moving it earlier would move the source.
+      await tabShown(column, (t) => this.isPreviewOfDoc(t));
       if (!hadText && !doc.isDirty) {
         // The source tab was only opened for the flash: close it again.
-        const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
-        const extra = group && group.tabs.find((t) => isTextTab(t, key));
+        const extra = tabIn(column, (t) => isTextTab(t, key));
         if (extra) await vscode.window.tabGroups.close(extra, true);
       }
+      await keepPosition(column, index);
     } finally {
       this.flashing--;
       this.syncPreview();
@@ -718,17 +833,13 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
   }
 
   /** Bring back the preview `p` (labelled `label`) in `column`, scrolled to the active editor's top line. */
-  async showPreviewTab(p, column, label) {
+  async showPreviewTab(p, column) {
     const doc = this.document;
     if (p.kind === 'editor') {
       await vscode.commands.executeCommand('vscode.openWith', doc.uri, PREVIEW_EDITOR, column);
-    } else if (!p.locked) {
-      await vscode.commands.executeCommand('markdown.showPreview', doc.uri);
     } else {
-      // showPreview never reuses a locked panel; activate its tab in the (active) group instead.
-      const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
-      const index = group ? group.tabs.findIndex((t) => t.label === label && previewOf(t)) : -1;
-      if (index >= 0) await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', index);
+      // showPreview reuses a locked panel only when asked for a locked one.
+      await vscode.commands.executeCommand('markdown.showPreview', doc.uri, undefined, { locked: !!p.locked });
     }
   }
 
@@ -774,12 +885,9 @@ ${btn(1, '#', 'Fold to #')}${btn(2, '##', 'Fold to ##')}${btn(3, '###', 'Fold to
       // Return to a preview the group already has, rather than open another kind beside it.
       const existing = tabIn(column, (t) => this.isPreviewOfDoc(t));
       const was = this.previewKinds.get(key) || { kind: 'panel', locked: false };
-      if (existing) await this.showPreviewTab(previewOf(existing), column, existing.label);
+      if (existing) await this.showPreviewTab(previewOf(existing), column);
       else if (was.kind === 'editor') await vscode.commands.executeCommand('vscode.openWith', doc.uri, PREVIEW_EDITOR, column);
-      else {
-        await vscode.commands.executeCommand('markdown.showPreview', doc.uri);
-        if (was.locked) await vscode.commands.executeCommand('markdown.preview.toggleLock');
-      }
+      else await vscode.commands.executeCommand('markdown.showPreview', doc.uri, undefined, { locked: was.locked });
       this.previewKinds.delete(key);
       const old = tabIn(column, (t) => isTextTab(t, key));
       if (old && !doc.isUntitled && !doc.isDirty) await vscode.window.tabGroups.close(old, true); // onClosed keeps the outline
@@ -797,6 +905,27 @@ function tabIn(column, match) {
   return group ? group.tabs.find(match) : undefined;
 }
 
+/** Resolve once the active tab of the group at `column` matches, or after `ms`. */
+function tabShown(column, match, ms = 1000) {
+  const now = () => {
+    const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
+    return !!(group && group.activeTab && match(group.activeTab));
+  };
+  const groups = vscode.window.tabGroups;
+  if (now() || !groups.onDidChangeTabs) return Promise.resolve(now());
+  return new Promise((resolve) => {
+    const subs = [groups.onDidChangeTabs(check)];
+    if (groups.onDidChangeTabGroups) subs.push(groups.onDidChangeTabGroups(check));
+    const timer = setTimeout(() => done(false), ms);
+    function check() { if (now()) done(true); }
+    function done(ok) {
+      clearTimeout(timer);
+      subs.forEach((s) => s.dispose());
+      resolve(ok);
+    }
+  });
+}
+
 /** Move the active tab of the group at `column` to `index`, where the tab it replaced sat. */
 async function keepPosition(column, index) {
   const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
@@ -807,50 +936,68 @@ async function keepPosition(column, index) {
 }
 
 /**
- * Scroll `editor` so `line` is its top visible line, which is what a preview follows. With sticky
- * scroll on, a reveal at top stops editor.stickyScroll.maxLineCount lines short (room for the
- * sticky headings), so the reveal aims that many lines lower. Visible ranges reach the extension
- * host after the fact, hence the wait.
+ * Scroll `editor` so `line` is exactly its top visible line, which is what a preview follows.
+ * With sticky scroll on, a reveal at top stops short by the number of sticky lines shown there,
+ * which depends on the heading's nesting (at most editor.stickyScroll.maxLineCount). So the first
+ * reveal aims that many lines lower, and each next one corrects by how far the top missed.
+ * Visible ranges reach the extension host after the fact, hence the waits.
  */
 async function scrollToTop(editor, line) {
   const cfg = vscode.workspace.getConfiguration('editor', editor.document.uri);
   const short = cfg.get('stickyScroll.enabled') ? Math.max(0, Number(cfg.get('stickyScroll.maxLineCount')) || 0) : 0;
-  const ok = (top) => top >= line - short && top <= line;
+  const last = editor.document.lineCount - 1;
+  const ok = (top) => top === line;
   const pos = new vscode.Position(line, 0);
-  const aim = new vscode.Position(Math.min(line + short, editor.document.lineCount - 1), 0);
   editor.selection = new vscode.Selection(pos, pos);
-  // A freshly opened tab may restore its old scroll position after the first reveal: try twice.
+  let aim = Math.min(line + short, last);
   let top;
-  for (let i = 0; i < 2 && !(top !== undefined && ok(top)); i++) {
+  let prev;
+  for (let i = 0; i < 4; i++) {
     const settled = topLine(editor, ok);
-    editor.revealRange(new vscode.Range(aim, aim), vscode.TextEditorRevealType.AtTop);
+    const at = new vscode.Position(aim, 0);
+    editor.revealRange(new vscode.Range(at, at), vscode.TextEditorRevealType.AtTop);
     top = await settled;
+    if (top === undefined || ok(top)) break;
+    if (prev && prev.aim === aim && prev.top === top) break; // the end of the file: it can't scroll further
+    prev = { aim, top };
+    // A miss sticky lines explain is corrected. A bigger one is a freshly opened tab restoring its
+    // old scroll position after the reveal: aim the same again.
+    const off = line - top;
+    if (Math.abs(off) <= short) aim = Math.max(0, Math.min(last, aim + off));
   }
   return top;
 }
 
 /**
- * Resolve with the editor's top visible line once `ok(top)` holds, or after `ms` with whatever
- * it is then (near the end of the file it can't scroll that far).
+ * Resolve with the editor's top visible line once `ok(top)` holds, once it stops changing for
+ * `quiet` ms, or after `ms` with whatever it is then (near the end of the file it can't scroll
+ * that far).
  */
-function topLine(editor, ok, ms = 300) {
+function topLine(editor, ok, ms = 300, quiet = 100) {
   const first = (ranges) => (ranges && ranges.length ? ranges[0].start.line : undefined);
   const now = first(editor.visibleRanges);
   if (now !== undefined && ok(now)) return Promise.resolve(now); // already there: no event will come
   // Match by document and column: a freshly opened editor may report under another object.
   const same = (ed) => ed === editor || (ed.document === editor.document && ed.viewColumn === editor.viewColumn);
   return new Promise((resolve) => {
-    let timer;
+    let settle;
+    let finished = false;
     const sub = vscode.window.onDidChangeTextEditorVisibleRanges((e) => {
       const top = first(e.visibleRanges);
-      if (same(e.textEditor) && top !== undefined && ok(top)) done(top);
+      if (!same(e.textEditor) || top === undefined) return;
+      if (ok(top)) return done(top);
+      clearTimeout(settle);
+      settle = setTimeout(() => done(top), quiet);
     });
+    const timer = setTimeout(() => done(first(editor.visibleRanges)), ms);
     function done(top) {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
+      clearTimeout(settle);
       sub.dispose();
       resolve(top);
     }
-    timer = setTimeout(() => done(first(editor.visibleRanges)), ms);
   });
 }
 
@@ -894,7 +1041,7 @@ function activate(context) {
       const doc = await view.documentFor(tab);
       if (vscode.window.tabGroups.activeTabGroup.activeTab !== tab) return; // switched while loading
       if (doc && doc !== view.document) view.setDocument(doc);
-      else view.syncPreview();
+      else if (!view.onTabsClosed()) view.syncPreview();
     } catch (err) {
       view.syncPreview(); // e.g. a preview of a file deleted on disk
     }
@@ -957,6 +1104,8 @@ module.exports = {
   buildTree,
   flatten,
   stripTags,
+  stripLinks,
+  linkRefs,
   serialize,
   headingAt,
   foldPlan,

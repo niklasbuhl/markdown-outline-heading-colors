@@ -20,7 +20,6 @@
   let follow = true; // highlight and scroll to cursorId
   let level = null; // fold-bar level last applied
   let focusId; // keyboard focus ring
-  let lastClickedId; // a second click on this row folds/unfolds it
   let indent = 12;
 
   const send = (msg) => vscode.postMessage(msg);
@@ -162,7 +161,6 @@
   // ---------- intents ----------
 
   function reveal(id) {
-    lastClickedId = id;
     send({ type: 'reveal', id });
   }
 
@@ -187,13 +185,8 @@
     const e = byId.get(id);
     if (!e) return;
     setFocus(id);
-    if (ev.target.classList.contains('twistie')) {
-      toggle(id);
-    } else if (id === lastClickedId && e.node.foldable) {
-      toggle(id); // second click on the same heading
-    } else {
-      reveal(id);
-    }
+    if (ev.target.classList.contains('twistie')) toggle(id);
+    else reveal(id);
   });
 
   treeEl.addEventListener('keydown', (ev) => {
@@ -244,7 +237,6 @@
         if (msg.docKey !== docKey) {
           docKey = msg.docKey;
           focusId = undefined;
-          lastClickedId = undefined;
         }
         nodes = msg.nodes;
         byId = new Map();
@@ -253,7 +245,6 @@
         cursorId = msg.cursorId;
         level = msg.level;
         if (!byId.has(focusId)) focusId = undefined;
-        if (!byId.has(lastClickedId)) lastClickedId = undefined;
         render();
         renderLevelBar();
         setPreview(!!msg.preview);
@@ -261,8 +252,6 @@
         break;
       }
       case 'cursor':
-        // Cursor moved to another heading: the next click on the old one navigates again.
-        if (msg.id !== lastClickedId) lastClickedId = undefined;
         setCursor(msg.id);
         break;
       case 'mode':

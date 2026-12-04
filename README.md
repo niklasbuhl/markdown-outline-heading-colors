@@ -1,13 +1,13 @@
-# Markdown Outline Heading Colors
+# Markdown Headings Overview
 
-A **Headings** view for the active Markdown file with its own color, font size and weight per heading level (`#` to `######`). Works in VS Code and VSCodium.
+A **Headings Overview** view for the active Markdown file with its own color, font size and weight per heading level (`#` to `######`). Works in VS Code and VSCodium.
 
-VS Code gives extensions no way to restyle the built-in Outline, and native tree views only allow a label color. So this view is a small webview. It has its own Headings icon in the activity bar; drag it to the secondary sidebar (or wherever the Outline lives) and close the built-in Outline if you like.
+VS Code gives extensions no way to restyle the built-in Outline, and native tree views only allow a label color. So this view is a small webview. It has its own Headings Overview icon in the activity bar; drag it to the secondary sidebar (or wherever the Outline lives) and close the built-in Outline if you like.
 
 ## Features
 - Per-level color, font size and weight. `#` and `##` bold by default. Colors follow the active theme (text, ANSI blue, cyan, magenta, yellow, then the muted description color); override `markdownOutlineHeadingColors.h1` to `h6` in `workbench.colorCustomizations` or a theme.
-- Per-level color, font size and weight. `#` and `##` bold by default.
-- Click a heading to jump to it. Click it again (or its chevron) to fold it, in the view and the editor.
+- Click a heading to jump to it. Click its chevron to fold it, in the view and the editor.
+- Links in a heading show as their text only, without the URL, and are not clickable. Reference links count when the file defines the reference.
 - Follows the cursor and expands the view to show it. The title-bar button shows whether it's on (target) or off (circle).
 - Fold bar `# ## ### All`: fold to a heading level, in the view and the editor. Expand all / collapse all in the title bar, Fold to ## / ### in its `...` menu. Collapsed sections are remembered per file.
 - `Preview` / `Code` at the end of the fold bar swaps the file between the editor and the Markdown preview in one tab, at the same tab position. Unsaved changes are saved first; an Untitled file keeps its code tab. The preview comes back as the kind it was (panel, locked panel, or Reopen Editor With).

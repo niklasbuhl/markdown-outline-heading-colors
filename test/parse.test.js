@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { createVscode, install } = require('./helpers/vscode-mock');
 install(createVscode());
-const { parseHeadings, buildTree, flatten, stripTags, serialize, headingAt, foldPlan } = require('../extension.js');
+const { parseHeadings, buildTree, flatten, stripTags, stripLinks, linkRefs, serialize, headingAt, foldPlan } = require('../extension.js');
 
 test('parses ATX headings, skips fences and front matter', () => {
   const md = [
@@ -110,4 +110,42 @@ test('headingAt finds the enclosing heading', () => {
   assert.strictEqual(headingAt(flat, 0), undefined);
   assert.strictEqual(headingAt(flat, 2).text, 'A');
   assert.strictEqual(headingAt(flat, 4).text, 'B');
+});
+
+test('stripLinks shows links as their text', () => {
+  assert.strictEqual(stripLinks('[Title](https://x.com/a)'), 'Title');
+  assert.strictEqual(stripLinks('See [Docs](u) now'), 'See Docs now');
+  assert.strictEqual(stripLinks('[Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) rest'), 'Wiki rest');
+  assert.strictEqual(stripLinks('[t](u "ti)tle") x'), 't x');
+  assert.strictEqual(stripLinks('[a [b] c](url)'), 'a [b] c');
+  assert.strictEqual(stripLinks('[![badge](b.svg)](url) Title'), '![badge](b.svg) Title');
+  assert.strictEqual(stripLinks('![alt](src.png)'), '![alt](src.png)');
+  assert.strictEqual(stripLinks('[[Wiki]]'), '[[Wiki]]');
+  assert.strictEqual(stripLinks('Plain [brackets]'), 'Plain [brackets]');
+});
+
+test('stripLinks leaves brackets that are not links', () => {
+  assert.strictEqual(stripLinks('config[section][key]'), 'config[section][key]');
+  assert.strictEqual(stripLinks('matrix[i][j] access'), 'matrix[i][j] access');
+  assert.strictEqual(stripLinks('`arr[0](x)` call'), '`arr[0](x)` call');
+  assert.strictEqual(stripLinks('Notes[^1][^2]'), 'Notes[^1][^2]');
+  assert.strictEqual(stripLinks('[x][y][z]'), '[x][y][z]');
+  assert.strictEqual(stripLinks('\\[not a link\\](x)'), '\\[not a link\\](x)');
+  assert.strictEqual(stripLinks('``code `[a](b)` here`` [c](d)'), '``code `[a](b)` here`` c');
+});
+
+test('reference links are stripped only when the document defines the reference', () => {
+  const refs = linkRefs('# [T][ref] and [U][] and [V]\n\n[ref]: https://x\n[u]: ./u.md\n  [V]:   <v.md>\n[^1]: a footnote');
+  assert.deepStrictEqual([...refs].sort(), ['ref', 'u', 'v']);
+  assert.strictEqual(stripLinks('[T][ref] and [U][] and [V]', refs), 'T and U and V');
+  assert.strictEqual(stripLinks('[T][REF]', refs), 'T');
+  assert.strictEqual(stripLinks('[T][missing] and [W]', refs), '[T][missing] and [W]');
+  assert.strictEqual(stripLinks('[T][ref]'), '[T][ref]');
+});
+
+test('serialize shows link text whatever hideTags is', () => {
+  const t = buildTree(parseHeadings('# [Shop](shop.md) #wishlist'), 6);
+  assert.strictEqual(serialize(t, { hideTags: true })[0].text, 'Shop');
+  assert.strictEqual(serialize(t, { hideTags: false })[0].text, 'Shop #wishlist');
+  assert.strictEqual(t[0].text, '[Shop](shop.md) #wishlist');
 });
